@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account record storing verified Gmail identity and preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "about": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "privacyLastSeen": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
+        "privacyReadReceipts": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "privacyLastSeen", "privacyReadReceipts", "createdAt", "updatedAt"]
+    },
+    "EmailIndex": {
+      "title": "EmailIndex",
+      "description": "Salted SHA-256 email lookup entry without exposing raw email PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "about": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    },
+    "UserContact": {
+      "title": "UserContact",
+      "description": "Saved Gmail contact inside a user's private contact list.",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "about": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactUid", "displayName", "email", "addedAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Registered mobile or web device with FCM push token and E2EE public key metadata.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deviceName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "platform": { "type": "string", "enum": ["ANDROID", "IOS", "WEB"] },
+        "fcmToken": { "type": "string", "minLength": 0, "maxLength": 512 },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "userId", "deviceName", "platform", "lastActiveAt", "createdAt"]
+    },
+    "PresenceStatus": {
+      "title": "PresenceStatus",
+      "description": "Live online and last-seen indicator for a user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "online": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "online", "lastSeenAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "One-to-one direct conversation metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["DIRECT"] },
+        "participantIds": { "type": "array" },
+        "lastMessageText": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "lastMessageSenderId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "participantIds", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "One-to-one chat message with delivery/read status and E2EE version metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientMsgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderDeviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["TEXT"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "encryptionVersion": { "type": "number" },
+        "status": { "type": "string", "enum": ["SENT", "DELIVERED", "READ"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientMsgId", "conversationId", "senderId", "senderDeviceId", "type", "body", "encryptionVersion", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only user profile and privacy preferences."
+    },
+    "/emailIndex/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailIndex" },
+      "description": "Exact-hash lookup index for Gmail contact discovery without exposing PII."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/UserContact" },
+      "description": "Owner-only saved contacts."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Owner-only device and FCM token registrations."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/PresenceStatus" },
+      "description": "Online and last-seen status readable by exact UID for authenticated users."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "1-to-1 conversations restricted to the 2 participant UIDs."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages belonging to a conversation, gated by parent participant membership."
+    }
+  }
+}

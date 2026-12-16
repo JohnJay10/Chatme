@@ -1,0 +1,208 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Platform {
+  ANDROID
+  IOS
+  WEB
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+  BROADCAST
+  CHANNEL
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  POLL
+  SYSTEM
+}
+
+enum DeliveryStatus {
+  SENT
+  DELIVERED
+  READ
+}
+
+model User {
+  id              String    @id @default(uuid())
+  firebaseUid     String    @unique
+  email           String    @unique
+  emailHash       String    @unique
+  displayName     String
+  about           String?   @default("Hey there! I am using ChatMe.")
+  photoUrl        String?
+  lastSeenAt      DateTime?
+  privacySettings Json      @default("{\"lastSeen\":\"everyone\",\"readReceipts\":true}")
+  isBanned        Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  devices         Device[]
+  memberships     ConversationMember[]
+  sentMessages    Message[]
+  deliveries      MessageDelivery[]
+  reactions       MessageReaction[]
+  statuses        StatusUpdate[]
+}
+
+// Multi-device & Signal Protocol E2EE foundation (Phase 1 -> Phase 6)
+model Device {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviceKey         String    @unique
+  deviceName        String
+  platform          Platform
+  fcmToken          String?
+  isPrimary         Boolean   @default(false)
+  registrationId    Int?
+  identityPublicKey Bytes?
+  lastActiveAt      DateTime  @default(now())
+  revokedAt         DateTime?
+  createdAt         DateTime  @default(now())
+
+  signedPreKeys     SignedPreKey[]
+  oneTimePreKeys    OneTimePreKey[]
+
+  @@index([userId, revokedAt])
+}
+
+model SignedPreKey {
+  id        String   @id @default(uuid())
+  deviceId  String
+  device    Device   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  keyId     Int
+  publicKey Bytes
+  signature Bytes
+  createdAt DateTime @default(now())
+
+  @@unique([deviceId, keyId])
+}
+
+model OneTimePreKey {
+  id         String    @id @default(uuid())
+  deviceId   String
+  device     Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  keyId      Int
+  publicKey  Bytes
+  consumedAt DateTime?
+
+  @@unique([deviceId, keyId])
+  @@index([deviceId, consumedAt])
+}
+
+model Conversation {
+  id                  String           @id @default(uuid())
+  type                ConversationType @default(DIRECT)
+  title               String?
+  directPairKey       String?          @unique
+  disappearingSeconds Int?
+  createdById         String
+  lastMessageAt       DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  members             ConversationMember[]
+  messages            Message[]
+}
+
+model ConversationMember {
+  id             String       @id @default(uuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           MemberRole   @default(MEMBER)
+  lastReadSeq    BigInt       @default(0)
+  mutedUntil     DateTime?
+  isArchived     Boolean      @default(false)
+  joinedAt       DateTime     @default(now())
+
+  @@unique([conversationId, userId])
+  @@index([userId, isArchived])
+}
+
+model Message {
+  id                   String            @id @default(uuid())
+  conversationId       String
+  conversation         Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  seq                  BigInt
+  senderId             String
+  sender               User              @relation(fields: [senderId], references: [id])
+  senderDeviceId       String
+  clientMsgId          String
+  type                 MessageType       @default(TEXT)
+  body                 String?
+  ciphertext           Bytes?
+  encryptionVersion    Int               @default(0)
+  replyToId            String?
+  editedAt             DateTime?
+  deletedForEveryoneAt DateTime?
+  expiresAt            DateTime?
+  createdAt            DateTime          @default(now())
+
+  deliveries           MessageDelivery[]
+  reactions            MessageReaction[]
+
+  @@unique([senderDeviceId, clientMsgId])
+  @@unique([conversationId, seq])
+  @@index([conversationId, createdAt])
+}
+
+model MessageDelivery {
+  messageId         String
+  message           Message        @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  recipientUserId   String
+  recipient         User           @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+  recipientDeviceId String
+  status            DeliveryStatus @default(SENT)
+  deliveredAt       DateTime?
+  readAt            DateTime?
+
+  @@id([messageId, recipientDeviceId])
+  @@index([recipientUserId, status])
+}
+
+model MessageReaction {
+  id        String   @id @default(uuid())
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emoji     String
+  createdAt DateTime @default(now())
+
+  @@unique([messageId, userId])
+}
+
+model StatusUpdate {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      MessageType
+  text      String?
+  bgColor   String?
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
