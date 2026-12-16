@@ -8,15 +8,19 @@ import {
   PhoneOff,
   Video,
   VideoOff,
+  Volume2,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import { formatDurationSec, type CallSession } from '../lib/chatLogic';
+
+export type CallMediaState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
 
 interface CallOverlayProps {
   call: CallSession | null;
   currentUid: string;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
+  mediaState: CallMediaState;
   isMuted: boolean;
   isCameraOff: boolean;
   callError: string | null;
@@ -33,6 +37,7 @@ export function CallOverlay({
   currentUid,
   localStream,
   remoteStream,
+  mediaState,
   isMuted,
   isCameraOff,
   callError,
@@ -45,6 +50,8 @@ export function CallOverlay({
 }: CallOverlayProps) {
   const [minimized, setMinimized] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -54,47 +61,98 @@ export function CallOverlay({
   const peerName = call ? (isCaller ? call.calleeName : call.callerName) : '';
   const peerPhoto = call ? (isCaller ? call.calleePhotoUrl : call.callerPhotoUrl) : '';
   const isIncomingRinging = Boolean(call && !isCaller && call.status === 'RINGING');
-  const isConnected = Boolean(call && call.status === 'CONNECTED');
+  const isSignalingConnected = Boolean(call && call.status === 'CONNECTED');
+  const isMediaConnected = isSignalingConnected && mediaState === 'connected';
   const isVideo = call?.callType === 'VIDEO';
+  const useVideoElementForPlayback = Boolean(isVideo && !minimized);
 
-  // Reset timer & minimized state when call changes
+  // Reset state when call changes
   useEffect(() => {
     setMinimized(false);
     setElapsedSec(0);
+    setAutoplayBlocked(false);
+    setHasRemoteVideo(false);
   }, [call?.id]);
 
-  // Call duration timer while connected
+  // Call duration timer once media (or demo call) is connected
   useEffect(() => {
-    if (!isConnected) return;
+    if (!isMediaConnected) return;
     const start = Date.now();
     const timer = setInterval(() => {
       setElapsedSec(Math.floor((Date.now() - start) / 1000));
     }, 1000);
     return () => clearInterval(timer);
-  }, [isConnected, call?.id]);
+  }, [isMediaConnected, call?.id]);
 
-  // Bind remote MediaStream to audio & video elements for mobile/desktop playback
+  // Track remote video availability dynamically as tracks arrive
   useEffect(() => {
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteStream;
-      if (remoteStream) {
-        void remoteAudioRef.current.play().catch(() => undefined);
-      }
+    if (!remoteStream) {
+      setHasRemoteVideo(false);
+      return;
     }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
-      if (remoteStream) {
-        void remoteVideoRef.current.play().catch(() => undefined);
-      }
+    const syncTrackFlags = () => {
+      const videoTracks = remoteStream
+        .getVideoTracks()
+        .filter((t) => t.readyState === 'live');
+      setHasRemoteVideo(videoTracks.length > 0);
+    };
+    syncTrackFlags();
+    remoteStream.addEventListener('addtrack', syncTrackFlags);
+    remoteStream.addEventListener('removetrack', syncTrackFlags);
+    return () => {
+      remoteStream.removeEventListener('addtrack', syncTrackFlags);
+      remoteStream.removeEventListener('removetrack', syncTrackFlags);
+    };
+  }, [remoteStream]);
+
+  // Bind remote MediaStream to a single active media element (video when expanded video call, audio otherwise)
+  useEffect(() => {
+    const targetEl = useVideoElementForPlayback
+      ? remoteVideoRef.current
+      : remoteAudioRef.current;
+
+    if (useVideoElementForPlayback && remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
     }
-  }, [remoteStream, minimized, call?.status]);
+    if (!useVideoElementForPlayback && remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null;
+    }
+
+    if (!targetEl) return;
+    targetEl.srcObject = remoteStream;
+    targetEl.muted = false;
+    targetEl.volume = 1;
+
+    if (remoteStream && remoteStream.getTracks().length > 0) {
+      targetEl
+        .play()
+        .then(() => setAutoplayBlocked(false))
+        .catch(() => setAutoplayBlocked(true));
+    }
+  }, [remoteStream, useVideoElementForPlayback, minimized, call?.status, hasRemoteVideo]);
 
   // Bind local MediaStream preview
   useEffect(() => {
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = localStream;
+      if (localStream) {
+        void localVideoRef.current.play().catch(() => undefined);
+      }
     }
-  }, [localStream, minimized, call?.status]);
+  }, [localStream, minimized, call?.status, isCameraOff]);
+
+  const handleManualUnmutePlayback = () => {
+    const targetEl = useVideoElementForPlayback
+      ? remoteVideoRef.current
+      : remoteAudioRef.current;
+    if (!targetEl) return;
+    targetEl.muted = false;
+    targetEl.volume = 1;
+    void targetEl
+      .play()
+      .then(() => setAutoplayBlocked(false))
+      .catch(() => undefined);
+  };
 
   if (!call && !callError) return null;
 
@@ -128,7 +186,11 @@ export function CallOverlay({
           <div className="min-w-0">
             <p className="text-xs font-bold truncate">{peerName}</p>
             <p className="text-[11px] text-white/80 tabular-nums">
-              {isConnected ? formatDurationSec(elapsedSec) : 'Calling...'}
+              {isMediaConnected
+                ? formatDurationSec(elapsedSec)
+                : isSignalingConnected
+                ? 'Connecting audio...'
+                : 'Calling...'}
             </p>
           </div>
         </div>
@@ -161,12 +223,22 @@ export function CallOverlay({
     : call.status === 'RINGING'
     ? 'Ringing...'
     : call.status === 'CONNECTED'
-    ? formatDurationSec(elapsedSec)
+    ? mediaState === 'connected'
+      ? formatDurationSec(elapsedSec)
+      : mediaState === 'reconnecting'
+      ? 'Reconnecting audio & video...'
+      : mediaState === 'failed'
+      ? 'Connection blocked by network'
+      : 'Connecting audio & video...'
     : call.status === 'DECLINED'
     ? 'Call declined'
     : call.status === 'MISSED'
     ? 'No answer'
     : 'Call ended';
+
+  const showRemoteVideoFullscreen = Boolean(
+    useVideoElementForPlayback && isSignalingConnected && hasRemoteVideo,
+  );
 
   return (
     <div
@@ -175,22 +247,24 @@ export function CallOverlay({
       aria-label={`${isVideo ? 'Video' : 'Voice'} call with ${peerName}`}
       className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center sm:p-4"
     >
-      <audio ref={remoteAudioRef} autoPlay playsInline />
+      {!useVideoElementForPlayback && <audio ref={remoteAudioRef} autoPlay playsInline />}
 
       <div className="relative w-full h-full sm:h-[580px] sm:max-w-md bg-gradient-to-b from-[#0E4DA4] to-[#072B5E] text-white sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col justify-between p-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-        {/* Remote Video Layer */}
-        {isVideo && remoteStream && isConnected && (
+        {/* Remote Video Layer (always mounted during video call so stream binds without delay) */}
+        {useVideoElementForPlayback && (
           <video
             ref={remoteVideoRef}
             autoPlay
             playsInline
-            className="absolute inset-0 w-full h-full object-cover z-0"
+            className={`absolute inset-0 w-full h-full object-cover z-0 transition-opacity duration-300 ${
+              showRemoteVideoFullscreen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
           />
         )}
 
         {/* Top Bar */}
         <div className="relative z-10 flex items-center justify-between gap-3">
-          <div className="px-3 py-1 rounded-full bg-black/25 backdrop-blur-xs text-xs font-semibold inline-flex items-center gap-1.5">
+          <div className="px-3 py-1 rounded-full bg-black/30 backdrop-blur-xs text-xs font-semibold inline-flex items-center gap-1.5">
             {isVideo ? <Video className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
             <span>{isVideo ? 'ChatMe Video' : 'ChatMe Voice'}</span>
           </div>
@@ -210,10 +284,12 @@ export function CallOverlay({
         {/* Center Identity / Status */}
         <div
           className={`relative z-10 flex flex-col items-center text-center my-auto px-4 ${
-            isVideo && isConnected && remoteStream ? 'bg-black/30 rounded-2xl py-3 backdrop-blur-xs self-center' : ''
+            showRemoteVideoFullscreen
+              ? 'bg-black/35 rounded-2xl py-2.5 px-4 backdrop-blur-xs self-center mt-2 mb-auto'
+              : ''
           }`}
         >
-          {(!isVideo || !isConnected || !remoteStream) && (
+          {!showRemoteVideoFullscreen && (
             <div className="relative mb-5">
               {call.status === 'RINGING' && (
                 <span className="absolute -inset-3 rounded-full border-2 border-white/40 animate-ping" />
@@ -236,21 +312,32 @@ export function CallOverlay({
           <h2 className="font-display text-2xl font-bold tracking-tight">{peerName}</h2>
           <p className="text-sm text-white/85 mt-1 tabular-nums">{statusLabel}</p>
 
+          {autoplayBlocked && isSignalingConnected && (
+            <button
+              type="button"
+              onClick={handleManualUnmutePlayback}
+              className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold shadow-lg cursor-pointer"
+            >
+              <Volume2 className="w-4 h-4" />
+              Tap to enable call audio
+            </button>
+          )}
+
           {callError && (
-            <p className="mt-3 text-xs bg-red-600/90 text-white px-3 py-1.5 rounded-xl">
+            <p className="mt-3 text-xs bg-red-600/90 text-white px-3 py-1.5 rounded-xl max-w-xs">
               {callError}
             </p>
           )}
         </div>
 
-        {/* Local Video Picture-in-Picture */}
+        {/* Local Video Picture-in-Picture (mirrored selfie preview) */}
         {isVideo && localStream && !isCameraOff && (
           <video
             ref={localVideoRef}
             muted
             autoPlay
             playsInline
-            className="absolute bottom-28 right-4 z-20 w-24 h-36 sm:w-28 sm:h-40 rounded-2xl object-cover border-2 border-white/50 shadow-lg bg-slate-900"
+            className="absolute bottom-28 right-4 z-20 w-24 h-36 sm:w-28 sm:h-40 rounded-2xl object-cover border-2 border-white/50 shadow-lg bg-slate-900 -scale-x-100"
           />
         )}
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import healthHandler from './api/health.ts';
+import iceServersHandler from './api/ice-servers.ts';
 import sessionHandler from './api/session.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -15,6 +16,10 @@ async function startServer() {
 
   app.get('/api/health', (req, res) => {
     void healthHandler(req, res);
+  });
+
+  app.get('/api/ice-servers', (req, res) => {
+    void iceServersHandler(req, res);
   });
 
   app.post('/api/session', (req, res) => {

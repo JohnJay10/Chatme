@@ -117,6 +117,13 @@ export function Sidebar({
   const [discoverable, setDiscoverable] = useState(initialDiscoverable);
   const [profileSaved, setProfileSaved] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [dismissNotifPrompt, setDismissNotifPrompt] = useState(false);
+
+  const canPromptOutsideNotif =
+    !pushEnabled &&
+    !dismissNotifPrompt &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'default';
 
   const q = searchQuery.trim().toLowerCase();
 
@@ -289,6 +296,35 @@ export function Sidebar({
               {outboxCount} queued
             </span>
           )}
+        </div>
+      )}
+
+      {/* One-tap outside notifications prompt for calls, video, and messages */}
+      {canPromptOutsideNotif && (
+        <div className="px-3 sm:px-4 py-2 bg-[#EBF2FC] border-b border-[#0E4DA4]/15 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Bell className="w-4 h-4 text-[#0E4DA4] shrink-0" />
+            <span className="text-xs font-medium text-slate-800 truncate">
+              Allow call, video & message alerts
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => void onTogglePush()}
+              className="px-2.5 py-1 rounded-lg bg-[#0E4DA4] text-white text-[11px] font-semibold hover:bg-[#093575] cursor-pointer whitespace-nowrap"
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissNotifPrompt(true)}
+              aria-label="Dismiss notification prompt"
+              className="p-1 rounded-lg text-slate-500 hover:bg-white/70 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -971,9 +1007,11 @@ export function Sidebar({
               <div className="flex items-center gap-2.5">
                 <Bell className="w-4 h-4 text-[#0E4DA4]" />
                 <div>
-                  <p className="text-sm font-medium text-slate-800">Push Notifications</p>
+                  <p className="text-sm font-medium text-slate-800">Outside Notifications</p>
                   <p className="text-xs text-slate-500">
-                    {pushEnabled ? 'Enabled for new messages' : 'Tap to allow browser/FCM alerts'}
+                    {pushEnabled
+                      ? 'Enabled for calls, video & messages'
+                      : 'Allow alerts outside the app'}
                   </p>
                 </div>
               </div>

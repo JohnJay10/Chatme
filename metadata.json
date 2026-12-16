@@ -1,7 +1,10 @@
 {
   "name": "ChatMe",
   "description": "Real-time messaging app in BiroBlue and white with Firebase Google Sign-In, offline message queue, and Android Expo mobile build.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ]

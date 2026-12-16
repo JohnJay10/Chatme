@@ -31,7 +31,7 @@ import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { ChatThread } from './components/ChatThread';
 import { MobileApkModal } from './components/MobileApkModal';
 import { ForwardModal } from './components/ForwardModal';
-import { CallOverlay } from './components/CallOverlay';
+import { CallOverlay, type CallMediaState } from './components/CallOverlay';
 import {
   enqueueOutbox,
   formatMessagePreview,
@@ -66,19 +66,26 @@ import {
   stopRingtone,
   unlockAudio,
 } from './lib/soundEffects';
+import {
+  requestOutsideNotificationPermission,
+  showOutsideNotification,
+} from './lib/notifications';
 import { buildInitialDemoState, DEMO_DIRECTORY_CANDIDATES } from './lib/demoSeed';
 
 const DEMO_STORAGE_KEY = 'chatme_demo_workspace_v2';
 const OUTBOX_STORAGE_PREFIX = 'chatme_outbox_v2_';
 const SOUND_STORAGE_KEY = 'chatme_sound_enabled_v1';
 
-const RTC_CONFIG: RTCConfiguration = {
+const DEFAULT_RTC_CONFIG: RTCConfiguration = {
+  iceCandidatePoolSize: 4,
   iceServers: [
     {
       urls: [
         'stun:stun.l.google.com:19302',
         'stun:stun1.l.google.com:19302',
         'stun:stun2.l.google.com:19302',
+        'stun:stun3.l.google.com:19302',
+        'stun:stun4.l.google.com:19302',
       ],
     },
   ],
@@ -119,8 +126,12 @@ function mapAuthErrorMessage(err: unknown): string {
       return 'Popup was blocked by your browser. Redirecting to Google Sign-In...';
     case 'auth/network-request-failed':
       return 'Network error while signing in. Check your internet connection and retry.';
-    case 'auth/unauthorized-domain':
-      return 'This domain is not authorized in Firebase Auth settings.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return host
+        ? `Domain "${host}" is not authorized in Firebase Auth settings. Add it under Authentication → Settings → Authorized domains.`
+        : 'This domain is not authorized in Firebase Auth settings.';
+    }
     default:
       return err instanceof Error ? err.message : 'Google Sign-In failed.';
   }
@@ -213,6 +224,7 @@ function ChatMeWorkspace() {
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [callMediaState, setCallMediaState] = useState<CallMediaState>('idle');
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
@@ -228,6 +240,9 @@ function ChatMeWorkspace() {
   const initialConvsLoadedRef = useRef(false);
   const activeConvIdRef = useRef<string | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const contactsRef = useRef<ContactItem[]>(contacts);
+  const directoryRef = useRef<DirectoryUser[]>(directoryUsers);
+  const rtcConfigRef = useRef<RTCConfiguration>(DEFAULT_RTC_CONFIG);
 
   // Call refs
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -236,6 +251,7 @@ function ChatMeWorkspace() {
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const processedCandidateIdsRef = useRef<Set<string>>(new Set());
   const appliedAnswerCallIdRef = useRef<string | null>(null);
+  const iceRestartAttemptedRef = useRef<boolean>(false);
   const callTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const callCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -245,6 +261,14 @@ function ChatMeWorkspace() {
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
   }, [activeConvId]);
+
+  useEffect(() => {
+    contactsRef.current = contacts;
+  }, [contacts]);
+
+  useEffect(() => {
+    directoryRef.current = directoryUsers;
+  }, [directoryUsers]);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -258,6 +282,37 @@ function ChatMeWorkspace() {
   useEffect(() => {
     activeCallRef.current = activeCall;
   }, [activeCall]);
+
+  // Fetch STUN/TURN ICE server configuration if configured on backend
+  useEffect(() => {
+    fetch('/api/ice-servers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { iceServers?: RTCIceServer[] } | null) => {
+        if (data && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          rtcConfigRef.current = {
+            iceCandidatePoolSize: 4,
+            iceServers: data.iceServers,
+          };
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // Listen for Service Worker notification clicks to jump straight to that chat
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string; conversationId?: string | null } | null;
+      if (payload?.type === 'CHATME_NOTIFICATION_CLICK' && payload.conversationId) {
+        setActiveConvId(payload.conversationId);
+        setActiveTab('chats');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    };
+  }, []);
 
   // Unlock Web Audio on first user interaction for mobile browsers
   useEffect(() => {
@@ -546,26 +601,35 @@ function ChatMeWorkspace() {
     };
   }, [authReady, fbUser, deviceId]);
 
+  const resolveSenderDisplayName = useCallback((senderUid: string, fallback = 'New ChatMe Message') => {
+    if (!senderUid) return fallback;
+    const contact = contactsRef.current.find((c) => c.contactUid === senderUid);
+    if (contact?.displayName) return contact.displayName;
+    const dir = directoryRef.current.find((d) => d.uid === senderUid);
+    if (dir?.displayName) return dir.displayName;
+    return fallback;
+  }, []);
+
   const triggerIncomingMessageAlert = useCallback(
-    (senderName: string, previewText: string, convId: string) => {
+    (senderUidOrName: string, previewText: string, convId: string) => {
       if (soundEnabledRef.current) {
         playMessageSound();
       }
-      if (
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted' &&
-        (document.visibilityState !== 'visible' || activeConvIdRef.current !== convId)
-      ) {
-        try {
-          new Notification(senderName || 'New ChatMe Message', {
-            body: previewText || 'Sent you a message',
-          });
-        } catch {
-          // Notification constructor may not be supported on some mobile browsers
-        }
+      const isAppHidden =
+        typeof document !== 'undefined' &&
+        (document.visibilityState !== 'visible' || !document.hasFocus());
+      if (isAppHidden || activeConvIdRef.current !== convId) {
+        const displayName = resolveSenderDisplayName(senderUidOrName, senderUidOrName || 'New ChatMe Message');
+        void showOutsideNotification({
+          title: displayName,
+          body: previewText || 'Sent you a message',
+          tag: `chatme-msg-${convId}`,
+          vibrate: [180, 90, 180],
+          data: { conversationId: convId },
+        });
       }
     },
-    [],
+    [resolveSenderDisplayName],
   );
 
   // Firestore real-time contacts, directory, contactRequests & conversations listeners
@@ -690,7 +754,7 @@ function ChatMeWorkspace() {
                 lastMessageSenderId !== uid
               ) {
                 if (activeConvIdRef.current !== d.id) {
-                  triggerIncomingMessageAlert('New message', lastMessageText, d.id);
+                  triggerIncomingMessageAlert(lastMessageSenderId, lastMessageText, d.id);
                 }
               }
             }
@@ -765,7 +829,7 @@ function ChatMeWorkspace() {
               seenIncomingMsgIdsRef.current.add(m.id);
               if (wasInitialized) {
                 triggerIncomingMessageAlert(
-                  'New message',
+                  m.senderId,
                   formatMessagePreview(m),
                   convId,
                 );
@@ -1322,6 +1386,8 @@ function ChatMeWorkspace() {
       try {
         pcRef.current.onicecandidate = null;
         pcRef.current.ontrack = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.onconnectionstatechange = null;
         pcRef.current.close();
       } catch {
         // ignore
@@ -1335,11 +1401,71 @@ function ChatMeWorkspace() {
     pendingIceCandidatesRef.current = [];
     processedCandidateIdsRef.current.clear();
     appliedAnswerCallIdRef.current = null;
+    iceRestartAttemptedRef.current = false;
     setLocalStream(null);
     setRemoteStream(null);
+    setCallMediaState('idle');
     setIsMuted(false);
     setIsCameraOff(false);
   }, []);
+
+  const attachPeerConnectionHandlers = useCallback(
+    (pc: RTCPeerConnection, incomingStream: MediaStream, isCallerRole: boolean) => {
+      const addRemoteTrack = (track: MediaStreamTrack) => {
+        if (!incomingStream.getTracks().some((t) => t.id === track.id)) {
+          incomingStream.addTrack(track);
+        }
+        track.onunmute = () => {
+          setRemoteStream(new MediaStream(incomingStream.getTracks()));
+        };
+        track.onended = () => {
+          setRemoteStream(new MediaStream(incomingStream.getTracks()));
+        };
+        setRemoteStream(new MediaStream(incomingStream.getTracks()));
+      };
+
+      pc.ontrack = (event) => {
+        if (event.streams && event.streams.length > 0) {
+          event.streams[0].getTracks().forEach(addRemoteTrack);
+        }
+        if (event.track) {
+          addRemoteTrack(event.track);
+        }
+      };
+
+      const syncConnectionState = () => {
+        const ice = pc.iceConnectionState;
+        const conn = pc.connectionState;
+        if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
+          setCallMediaState('connected');
+          setCallError(null);
+        } else if (ice === 'disconnected') {
+          setCallMediaState('reconnecting');
+        } else if (ice === 'failed' || conn === 'failed') {
+          if (isCallerRole && !iceRestartAttemptedRef.current && typeof pc.restartIce === 'function') {
+            iceRestartAttemptedRef.current = true;
+            setCallMediaState('reconnecting');
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore
+            }
+          } else {
+            setCallMediaState('failed');
+            setCallError(
+              'Media connection was blocked between networks. Ensure both devices allow mic/camera or configure a TURN server.',
+            );
+          }
+        } else if (ice === 'checking' || ice === 'new' || conn === 'connecting') {
+          setCallMediaState((cur) => (cur === 'connected' ? cur : 'connecting'));
+        }
+      };
+
+      pc.oniceconnectionstatechange = syncConnectionState;
+      pc.onconnectionstatechange = syncConnectionState;
+    },
+    [],
+  );
 
   // Listen for incoming / active calls in Firestore
   useEffect(() => {
@@ -1348,7 +1474,7 @@ function ChatMeWorkspace() {
     const callsQuery = query(
       collection(db, 'calls'),
       where('participantIds', 'array-contains', uid),
-      limit(10),
+      limit(40),
     );
 
     const unsub = onSnapshot(
@@ -1397,7 +1523,8 @@ function ChatMeWorkspace() {
               updated.callerUid === uid &&
               updated.answer &&
               pcRef.current &&
-              appliedAnswerCallIdRef.current !== updated.id
+              appliedAnswerCallIdRef.current !== updated.id &&
+              pcRef.current.signalingState === 'have-local-offer'
             ) {
               appliedAnswerCallIdRef.current = updated.id;
               void pcRef.current
@@ -1409,7 +1536,9 @@ function ChatMeWorkspace() {
                     await pcRef.current?.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
                   }
                 })
-                .catch(() => undefined);
+                .catch(() => {
+                  appliedAnswerCallIdRef.current = null;
+                });
             }
           } else if (
             updated.status === 'ENDED' ||
@@ -1442,18 +1571,19 @@ function ChatMeWorkspace() {
           setCallError(null);
           setActiveCall(incoming);
           startIncomingRingtone();
-          if (
-            typeof Notification !== 'undefined' &&
-            Notification.permission === 'granted' &&
-            document.visibilityState !== 'visible'
-          ) {
-            try {
-              new Notification(`Incoming ${incoming.callType === 'VIDEO' ? 'Video' : 'Voice'} Call`, {
-                body: `${incoming.callerName} is calling you on ChatMe`,
-              });
-            } catch {
-              // ignore
-            }
+          const isOutside =
+            typeof document === 'undefined' ||
+            document.visibilityState !== 'visible' ||
+            !document.hasFocus();
+          if (isOutside) {
+            void showOutsideNotification({
+              title: `Incoming ${incoming.callType === 'VIDEO' ? 'Video' : 'Voice'} Call`,
+              body: `${incoming.callerName} is calling you on ChatMe`,
+              tag: `chatme-call-${incoming.id}`,
+              requireInteraction: true,
+              vibrate: [300, 150, 300, 150, 300],
+              data: { conversationId: incoming.conversationId, callId: incoming.id },
+            });
           }
         }
       },
@@ -1463,16 +1593,15 @@ function ChatMeWorkspace() {
     return unsub;
   }, [authReady, fbUser, cleanupCallResources]);
 
-  // Listen for remote ICE candidates for active call
+  // Listen for remote ICE candidates for active call (never re-subscribe on status change or stall on serverTimestamp orderBy)
   useEffect(() => {
     if (!fbUser || !activeCall?.id) return;
-    if (activeCall.status !== 'RINGING' && activeCall.status !== 'CONNECTED') return;
 
     const uid = fbUser.uid;
+    const callId = activeCall.id;
     const candQuery = query(
-      collection(db, 'calls', activeCall.id, 'candidates'),
-      orderBy('createdAt', 'asc'),
-      limit(100),
+      collection(db, 'calls', callId, 'candidates'),
+      limit(120),
     );
     const unsub = onSnapshot(
       candQuery,
@@ -1502,7 +1631,7 @@ function ChatMeWorkspace() {
     );
 
     return unsub;
-  }, [fbUser, activeCall?.id, activeCall?.status]);
+  }, [fbUser, activeCall?.id]);
 
   useEffect(() => {
     return () => {
@@ -1539,10 +1668,12 @@ function ChatMeWorkspace() {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
+      setCallMediaState('connecting');
       setActiveCall(demoCall);
       startRingbackTone();
       setTimeout(() => {
         stopRingbackTone();
+        setCallMediaState('connected');
         setActiveCall((cur) =>
           cur?.id === demoCallId ? { ...cur, status: 'CONNECTED', updatedAt: new Date().toISOString() } : cur,
         );
@@ -1563,8 +1694,15 @@ function ChatMeWorkspace() {
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: callType === 'VIDEO' ? { facingMode: 'user' } : false,
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video:
+          callType === 'VIDEO'
+            ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+            : false,
       });
     } catch {
       setCallError(
@@ -1576,10 +1714,12 @@ function ChatMeWorkspace() {
     }
 
     const callId = makeClientId('call');
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(rtcConfigRef.current);
     pcRef.current = pc;
     localStreamRef.current = stream;
+    iceRestartAttemptedRef.current = false;
     setLocalStream(stream);
+    setCallMediaState('connecting');
     setIsMuted(false);
     setIsCameraOff(false);
 
@@ -1587,10 +1727,7 @@ function ChatMeWorkspace() {
     setRemoteStream(incomingStream);
 
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-    pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach((track) => incomingStream.addTrack(track));
-      setRemoteStream(new MediaStream(incomingStream.getTracks()));
-    };
+    attachPeerConnectionHandlers(pc, incomingStream, true);
 
     let callDocReady = false;
     const queuedLocalCandidates: Array<{
@@ -1633,7 +1770,10 @@ function ChatMeWorkspace() {
     };
 
     try {
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: callType === 'VIDEO',
+      });
       await pc.setLocalDescription(offer);
 
       const nowIso = new Date().toISOString();
@@ -1705,6 +1845,7 @@ function ChatMeWorkspace() {
     setCallError(null);
 
     if (isDemoMode && !fbUser) {
+      setCallMediaState('connected');
       setActiveCall((cur) => (cur ? { ...cur, status: 'CONNECTED' } : cur));
       return;
     }
@@ -1714,18 +1855,27 @@ function ChatMeWorkspace() {
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: call.callType === 'VIDEO' ? { facingMode: 'user' } : false,
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video:
+          call.callType === 'VIDEO'
+            ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+            : false,
       });
     } catch {
       setCallError('Permission denied for microphone/camera.');
       return;
     }
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(rtcConfigRef.current);
     pcRef.current = pc;
     localStreamRef.current = stream;
+    iceRestartAttemptedRef.current = false;
     setLocalStream(stream);
+    setCallMediaState('connecting');
     setIsMuted(false);
     setIsCameraOff(false);
 
@@ -1733,13 +1883,10 @@ function ChatMeWorkspace() {
     setRemoteStream(incomingStream);
 
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-    pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach((track) => incomingStream.addTrack(track));
-      setRemoteStream(new MediaStream(incomingStream.getTracks()));
-    };
+    attachPeerConnectionHandlers(pc, incomingStream, false);
 
     pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
+      if (!event.candidate || !event.candidate.candidate) return;
       const candId = makeClientId('ice');
       void setDoc(doc(db, 'calls', call.id, 'candidates', candId), {
         id: candId,
@@ -2293,13 +2440,14 @@ function ChatMeWorkspace() {
   };
 
   const handleTogglePush = async () => {
-    if (typeof Notification === 'undefined') return;
-    const perm = await Notification.requestPermission();
+    const perm = await requestOutsideNotificationPermission();
     const granted = perm === 'granted';
     setPushEnabled(granted);
     if (granted) {
-      new Notification('ChatMe Notifications Enabled', {
-        body: 'You will receive alerts for incoming BiroBlue messages and calls.',
+      void showOutsideNotification({
+        title: 'ChatMe Notifications Enabled',
+        body: 'You will now receive outside alerts for voice calls, video calls, and messages.',
+        tag: 'chatme-notif-enabled',
       });
     }
   };
@@ -2712,6 +2860,7 @@ function ChatMeWorkspace() {
         currentUid={userProfile.uid}
         localStream={localStream}
         remoteStream={remoteStream}
+        mediaState={callMediaState}
         isMuted={isMuted}
         isCameraOff={isCameraOff}
         callError={callError}
