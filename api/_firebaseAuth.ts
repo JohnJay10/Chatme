@@ -2,19 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-let cachedProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
-if (!cachedProjectId) {
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
-      if (typeof parsed.projectId === 'string') {
-        cachedProjectId = parsed.projectId;
-      }
+let cachedProjectId = '';
+try {
+  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+    if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+      cachedProjectId = parsed.projectId.trim();
     }
-  } catch {
-    // Ignore when config file is absent in serverless bundle
   }
+} catch {
+  // Ignore when config file is absent in serverless bundle
+}
+if (!cachedProjectId) {
+  cachedProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
 }
 
 let cachedCerts: Record<string, string> = {};

@@ -1592,18 +1592,44 @@ function ChatMeWorkspace() {
       setRemoteStream(new MediaStream(incomingStream.getTracks()));
     };
 
-    pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
-      const candId = makeClientId('ice');
-      void setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-        id: candId,
+    let callDocReady = false;
+    const queuedLocalCandidates: Array<{
+      id: string;
+      candidate: string;
+      sdpMid: string | null;
+      sdpMLineIndex: number | null;
+    }> = [];
+
+    const writeLocalCandidate = (cand: {
+      id: string;
+      candidate: string;
+      sdpMid: string | null;
+      sdpMLineIndex: number | null;
+    }) => {
+      void setDoc(doc(db, 'calls', callId, 'candidates', cand.id), {
+        id: cand.id,
         callId,
         senderId: userProfile.uid,
+        candidate: cand.candidate,
+        sdpMid: cand.sdpMid,
+        sdpMLineIndex: cand.sdpMLineIndex,
+        createdAt: serverTimestamp(),
+      }).catch(() => undefined);
+    };
+
+    pc.onicecandidate = (event) => {
+      if (!event.candidate || !event.candidate.candidate) return;
+      const payload = {
+        id: makeClientId('ice'),
         candidate: event.candidate.candidate,
         sdpMid: event.candidate.sdpMid ?? null,
         sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
-        createdAt: serverTimestamp(),
-      }).catch(() => undefined);
+      };
+      if (callDocReady) {
+        writeLocalCandidate(payload);
+      } else {
+        queuedLocalCandidates.push(payload);
+      }
     };
 
     try {
@@ -1617,10 +1643,10 @@ function ChatMeWorkspace() {
         conversationId: activeConversation.id,
         participantIds: participants,
         callerUid: userProfile.uid,
-        callerName: userProfile.displayName.slice(0, 80),
+        callerName: userProfile.displayName.trim().slice(0, 80) || 'ChatMe User',
         callerPhotoUrl: (userProfile.photoUrl || '').slice(0, 1024),
         calleeUid: activeConversation.peerUid,
-        calleeName: activeConversation.peerName.slice(0, 80) || 'ChatMe Contact',
+        calleeName: activeConversation.peerName.trim().slice(0, 80) || 'ChatMe Contact',
         calleePhotoUrl: (activeConversation.peerPhotoUrl || '').slice(0, 1024),
         callType,
         status: 'RINGING',
@@ -1648,6 +1674,12 @@ function ChatMeWorkspace() {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      callDocReady = true;
+      for (const cand of queuedLocalCandidates) {
+        writeLocalCandidate(cand);
+      }
+      queuedLocalCandidates.length = 0;
 
       callTimeoutRef.current = setTimeout(() => {
         if (activeCallRef.current?.id === callId && activeCallRef.current.status === 'RINGING') {
