@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ChatMeLogo } from './ChatMeLogo';
 import { Avatar } from './Avatar';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   formatPresenceText,
   formatTimeShort,
@@ -133,6 +134,7 @@ export function Sidebar({
         <ChatMeLogo size={34} />
 
         <div className="flex items-center gap-1">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onToggleOffline}
@@ -157,8 +159,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenMobileModal}
-            aria-label="Android APK setup"
-            title="Android APK setup"
+            aria-label="Vercel and phone install guide"
+            title="Vercel & Phone Install"
             className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <Smartphone className="w-4 h-4" />

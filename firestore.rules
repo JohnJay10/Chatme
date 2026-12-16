@@ -125,6 +125,14 @@ service cloud.firestore {
         && (!('readAt' in data) || data.readAt is timestamp);
     }
 
+    function isValidTyping(data, userId) {
+      return data.keys().hasAll(['uid', 'isTyping', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'isTyping', 'updatedAt'])
+        && data.uid == userId
+        && data.isTyping is bool
+        && data.updatedAt is timestamp;
+    }
+
     function isConversationMember(conversationId) {
       return request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
     }
@@ -267,6 +275,26 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && ((existing().status == 'SENT' && incoming().status in ['DELIVERED', 'READ']) || (existing().status == 'DELIVERED' && incoming().status == 'READ'))
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveredAt', 'readAt']);
+      }
+
+      match /typing/{userId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(conversationId)
+          && isConversationMember(conversationId);
+        allow create: if isOwner(userId)
+          && isValidId(conversationId)
+          && isValidId(userId)
+          && isValidTyping(incoming(), userId)
+          && isConversationMember(conversationId)
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(conversationId)
+          && isValidId(userId)
+          && isValidTyping(incoming(), userId)
+          && isConversationMember(conversationId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isTyping', 'updatedAt']);
       }
     }
   }

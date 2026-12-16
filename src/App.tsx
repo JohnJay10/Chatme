@@ -14,7 +14,6 @@ import {
   where,
   type Timestamp,
 } from 'firebase/firestore';
-import { io, type Socket } from 'socket.io-client';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInView } from './components/SignInView';
@@ -67,13 +66,7 @@ function ChatMeWorkspace() {
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') return true;
-    try {
-      return localStorage.getItem('chatme_active_demo') === '1';
-    } catch {
-      return false;
-    }
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
   });
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -96,12 +89,12 @@ function ChatMeWorkspace() {
   );
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
 
-  const socketRef = useRef<Socket | null>(null);
   const flushingRef = useRef(false);
+  const lastTypingStateRef = useRef<boolean>(false);
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const effectiveOffline = isOfflineSimulated || browserOffline;
 
-  // Monitor browser online/offline transitions
+  // Browser online/offline status
   useEffect(() => {
     const goOnline = () => setBrowserOffline(false);
     const goOffline = () => setBrowserOffline(true);
@@ -120,17 +113,12 @@ function ChatMeWorkspace() {
       setAuthReady(true);
       if (user) {
         setIsDemoMode(false);
-        try {
-          localStorage.removeItem('chatme_active_demo');
-        } catch {
-          // ignore
-        }
       }
     });
     return unsub;
   }, []);
 
-  // Load persisted Demo Workspace state
+  // Automated preview workspace (?autostart=1 only)
   useEffect(() => {
     if (!isDemoMode || fbUser) return;
     let seed = buildInitialDemoState();
@@ -143,38 +131,23 @@ function ChatMeWorkspace() {
         }
       }
     } catch {
-      // Fallback to fresh seed
+      // ignore
     }
     setUserProfile(seed.user);
     setContacts(seed.contacts);
     setConversations(seed.conversations);
     setMessagesByConv(seed.messagesByConv);
-
-    try {
-      const savedOutbox = localStorage.getItem(`${OUTBOX_STORAGE_PREFIX}${seed.user.uid}`);
-      if (savedOutbox) {
-        setOutboxQueue(JSON.parse(savedOutbox) as OutboxQueueItem[]);
-      }
-    } catch {
-      // ignore
-    }
   }, [isDemoMode, fbUser]);
 
-  // Persist Demo Workspace state
   useEffect(() => {
     if (!isDemoMode || fbUser || !userProfile) return;
     try {
       localStorage.setItem(
         DEMO_STORAGE_KEY,
-        JSON.stringify({
-          user: userProfile,
-          contacts,
-          conversations,
-          messagesByConv,
-        }),
+        JSON.stringify({ user: userProfile, contacts, conversations, messagesByConv }),
       );
     } catch {
-      // ignore quota errors
+      // ignore
     }
   }, [isDemoMode, fbUser, userProfile, contacts, conversations, messagesByConv]);
 
@@ -182,16 +155,13 @@ function ChatMeWorkspace() {
   useEffect(() => {
     if (!userProfile) return;
     try {
-      localStorage.setItem(
-        `${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`,
-        JSON.stringify(outboxQueue),
-      );
+      localStorage.setItem(`${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`, JSON.stringify(outboxQueue));
     } catch {
       // ignore
     }
   }, [userProfile, outboxQueue]);
 
-  // Initialize Firebase user profile, emailIndex, device, and presence on login
+  // Verify Firebase session against unified /api/session & bootstrap Firestore profile
   useEffect(() => {
     if (!authReady || !fbUser || !fbUser.emailVerified || !fbUser.email) return;
 
@@ -201,6 +171,12 @@ function ChatMeWorkspace() {
 
     const bootstrapUser = async () => {
       try {
+        const idToken = await fbUser.getIdToken();
+        await fetch('/api/session', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+        }).catch(() => undefined);
+
         const userRef = doc(db, 'users', uid);
         const snap = await getDoc(userRef);
         const defaultName = fbUser.displayName?.trim() || email.split('@')[0] || 'ChatMe User';
@@ -298,12 +274,24 @@ function ChatMeWorkspace() {
 
     void bootstrapUser();
 
+    const handleVisibility = () => {
+      if (!fbUser) return;
+      const isVisible = document.visibilityState === 'visible';
+      void updateDoc(doc(db, 'presence', uid), {
+        online: isVisible,
+        lastSeenAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [authReady, fbUser, deviceId]);
 
-  // Firestore real-time contacts & conversations listeners (authenticated mode)
+  // Firestore real-time contacts & conversations listeners
   useEffect(() => {
     if (!authReady || !fbUser || !fbUser.emailVerified) return;
     const uid = fbUser.uid;
@@ -368,13 +356,13 @@ function ChatMeWorkspace() {
     };
   }, [authReady, fbUser]);
 
-  // Firestore active conversation messages listener
+  // Real-time messages, peer typing, and peer presence listeners for active conversation
   useEffect(() => {
     if (!authReady || !fbUser || !fbUser.emailVerified || !activeConvId) return;
 
     const msgPath = `conversations/${activeConvId}/messages`;
     const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(100));
-    const unsub = onSnapshot(
+    const unsubMsgs = onSnapshot(
       msgQuery,
       (snapshot) => {
         const msgs: ChatMessage[] = snapshot.docs.map((d) => {
@@ -394,18 +382,58 @@ function ChatMeWorkspace() {
             readAt: data.readAt ? tsToIso(data.readAt) : undefined,
           };
         });
-        setMessagesByConv((prev) => ({
-          ...prev,
-          [activeConvId]: msgs,
-        }));
+        setMessagesByConv((prev) => ({ ...prev, [activeConvId]: msgs }));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, msgPath),
     );
 
-    return unsub;
-  }, [authReady, fbUser, activeConvId]);
+    const activeConv = conversations.find((c) => c.id === activeConvId);
+    const peerUid = activeConv?.peerUid;
 
-  // Mark incoming messages in active conversation as READ in Firestore (outside onSnapshot)
+    let unsubTyping = () => {};
+    let unsubPresence = () => {};
+
+    if (peerUid) {
+      const typingPath = `conversations/${activeConvId}/typing/${peerUid}`;
+      unsubTyping = onSnapshot(
+        doc(db, 'conversations', activeConvId, 'typing', peerUid),
+        (snap) => {
+          const isTyping = snap.exists() ? Boolean(snap.data().isTyping) : false;
+          setTypingByConv((prev) => ({ ...prev, [activeConvId]: isTyping }));
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, typingPath),
+      );
+
+      const presPath = `presence/${peerUid}`;
+      unsubPresence = onSnapshot(
+        doc(db, 'presence', peerUid),
+        (snap) => {
+          if (!snap.exists()) return;
+          const data = snap.data();
+          setContacts((prev) =>
+            prev.map((c) =>
+              c.contactUid === peerUid
+                ? {
+                    ...c,
+                    online: Boolean(data.online),
+                    lastSeenAt: tsToIso(data.lastSeenAt),
+                  }
+                : c,
+            ),
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, presPath),
+      );
+    }
+
+    return () => {
+      unsubMsgs();
+      unsubTyping();
+      unsubPresence();
+    };
+  }, [authReady, fbUser, activeConvId, conversations]);
+
+  // Mark incoming messages in active conversation as READ in Firestore
   useEffect(() => {
     if (!fbUser || !activeConvId || effectiveOffline) return;
     const msgs = messagesByConv[activeConvId] || [];
@@ -419,88 +447,18 @@ function ChatMeWorkspace() {
         try {
           await updateDoc(doc(db, 'conversations', activeConvId, 'messages', m.id), {
             status: 'READ',
-            deliveredAt: m.deliveredAt ? serverTimestamp() : serverTimestamp(),
+            deliveredAt: serverTimestamp(),
             readAt: serverTimestamp(),
           });
         } catch {
-          // Ignore transient permission/race if already updated
+          // Ignore race if already updated
         }
       }
-      socketRef.current?.emit('message:ack', {
-        conversationId: activeConvId,
-        messageIds: unreadFromPeer.map((m) => m.id),
-        status: 'READ',
-        recipientUid: unreadFromPeer[0].senderId,
-      });
     };
 
     void markRead();
   }, [fbUser, activeConvId, messagesByConv, effectiveOffline]);
 
-  // Socket.IO connection for live typing, presence, and instant relay
-  useEffect(() => {
-    if (!userProfile || effectiveOffline) {
-      socketRef.current?.disconnect();
-      socketRef.current = null;
-      return;
-    }
-
-    let cancelled = false;
-    const connectSocket = async () => {
-      let authPayload: Record<string, string> = {};
-      if (fbUser) {
-        const token = await fbUser.getIdToken();
-        authPayload = { token };
-      } else if (isDemoMode) {
-        authPayload = { demoUid: userProfile.uid };
-      }
-      if (cancelled) return;
-
-      const socket = io({
-        auth: authPayload,
-        transports: ['websocket', 'polling'],
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 15000,
-      });
-
-      socket.on('typing:update', (payload: { conversationId: string; userId: string; isTyping: boolean }) => {
-        if (payload.userId === userProfile.uid) return;
-        setTypingByConv((prev) => ({
-          ...prev,
-          [payload.conversationId]: payload.isTyping,
-        }));
-      });
-
-      socket.on('presence:update', (payload: { userId: string; online: boolean; lastSeenAt: string }) => {
-        setContacts((prev) =>
-          prev.map((c) =>
-            c.contactUid === payload.userId
-              ? { ...c, online: payload.online, lastSeenAt: payload.lastSeenAt }
-              : c,
-          ),
-        );
-      });
-
-      socket.on('message:new', (msg: ChatMessage) => {
-        setMessagesByConv((prev) => ({
-          ...prev,
-          [msg.conversationId]: upsertChatMessage(prev[msg.conversationId] || [], msg),
-        }));
-      });
-
-      socketRef.current = socket;
-    };
-
-    void connectSocket();
-
-    return () => {
-      cancelled = true;
-      socketRef.current?.disconnect();
-      socketRef.current = null;
-    };
-  }, [userProfile, fbUser, isDemoMode, effectiveOffline]);
-
-  // Enrich conversations with contact display names & avatars
   const enrichedConversations = useMemo(() => {
     const byUid = new Map(contacts.map((c) => [c.contactUid, c]));
     return conversations.map((c) => {
@@ -525,7 +483,7 @@ function ChatMeWorkspace() {
     return contacts.find((c) => c.contactUid === activeConversation.peerUid) || null;
   }, [activeConversation, contacts]);
 
-  // Flush offline outbox queue sequentially when online
+  // Sequential offline outbox flush to Firestore
   const flushOutbox = useCallback(async () => {
     if (effectiveOffline || flushingRef.current || outboxQueue.length === 0 || !userProfile) {
       return;
@@ -561,17 +519,7 @@ function ChatMeWorkspace() {
             lastMessageAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          socketRef.current?.emit('message:send', {
-            clientMsgId: item.clientMsgId,
-            conversationId: item.conversationId,
-            senderDeviceId: deviceId,
-            recipientUid: item.recipientUid,
-            type: 'TEXT',
-            body: item.body,
-            encryptionVersion: 0,
-          });
         } else {
-          // Demo mode sequential flush with realistic SENT -> DELIVERED -> READ progression
           await new Promise((r) => setTimeout(r, 150));
           setMessagesByConv((prev) => ({
             ...prev,
@@ -588,28 +536,8 @@ function ChatMeWorkspace() {
               createdAt: item.createdAt,
             }),
           }));
-
           const peer = contacts.find((c) => c.contactUid === item.recipientUid);
           if (peer?.online) {
-            setTimeout(() => {
-              setMessagesByConv((prev) => ({
-                ...prev,
-                [item.conversationId]: upsertChatMessage(prev[item.conversationId] || [], {
-                  id: item.clientMsgId,
-                  clientMsgId: item.clientMsgId,
-                  conversationId: item.conversationId,
-                  senderId: userProfile.uid,
-                  senderDeviceId: deviceId,
-                  type: 'TEXT',
-                  body: item.body,
-                  encryptionVersion: 0,
-                  status: 'DELIVERED',
-                  createdAt: item.createdAt,
-                  deliveredAt: new Date().toISOString(),
-                }),
-              }));
-            }, 350);
-
             setTimeout(() => {
               setMessagesByConv((prev) => ({
                 ...prev,
@@ -628,10 +556,9 @@ function ChatMeWorkspace() {
                   readAt: new Date().toISOString(),
                 }),
               }));
-            }, 900);
+            }, 500);
           }
         }
-
         setOutboxQueue((prev) => prev.filter((q) => q.clientMsgId !== item.clientMsgId));
       }
     } catch (err) {
@@ -647,27 +574,15 @@ function ChatMeWorkspace() {
     }
   }, [effectiveOffline, outboxQueue.length, flushOutbox]);
 
-  // Handlers
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      setAuthError(msg);
+      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
       setIsSigningIn(false);
-    }
-  };
-
-  const handleStartDemo = () => {
-    setAuthError(null);
-    setIsDemoMode(true);
-    try {
-      localStorage.setItem('chatme_active_demo', '1');
-    } catch {
-      // ignore
     }
   };
 
@@ -680,16 +595,11 @@ function ChatMeWorkspace() {
           updatedAt: serverTimestamp(),
         });
       } catch {
-        // ignore offline signout presence error
+        // ignore
       }
       await signOut(auth);
     }
     setIsDemoMode(false);
-    try {
-      localStorage.removeItem('chatme_active_demo');
-    } catch {
-      // ignore
-    }
     setUserProfile(null);
     setActiveConvId(null);
     setConversations([]);
@@ -702,16 +612,6 @@ function ChatMeWorkspace() {
     setConversations((prev) =>
       prev.map((c) => (c.id === convId ? { ...c, unreadCount: 0 } : c)),
     );
-    if (isDemoMode) {
-      setMessagesByConv((prev) => ({
-        ...prev,
-        [convId]: (prev[convId] || []).map((m) =>
-          m.senderId !== userProfile?.uid && m.status !== 'READ'
-            ? { ...m, status: 'READ', readAt: new Date().toISOString() }
-            : m,
-        ),
-      }));
-    }
   };
 
   const handleSyncContactEmail = async (
@@ -751,11 +651,6 @@ function ChatMeWorkspace() {
       }
     }
 
-    // Demo mode directory lookup or instant local contact creation
-    const existing = contacts.find((c) => normalizeEmail(c.email) === email);
-    if (existing) {
-      return { ok: true, message: `${existing.displayName} is already in Contacts.` };
-    }
     const candidate = DEMO_DIRECTORY_CANDIDATES.find((c) => normalizeEmail(c.email) === email);
     const newContact: ContactItem = candidate || {
       contactUid: `demo_${email.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`,
@@ -766,7 +661,9 @@ function ChatMeWorkspace() {
       online: true,
       lastSeenAt: new Date().toISOString(),
     };
-    setContacts((prev) => [newContact, ...prev]);
+    setContacts((prev) =>
+      prev.some((c) => normalizeEmail(c.email) === email) ? prev : [newContact, ...prev],
+    );
     return { ok: true, message: `${newContact.displayName} added to Contacts.` };
   };
 
@@ -816,10 +713,7 @@ function ChatMeWorkspace() {
 
   const handleSaveProfile = async (updates: Partial<UserProfile>) => {
     if (!userProfile) return;
-    const nextProfile: UserProfile = {
-      ...userProfile,
-      ...updates,
-    };
+    const nextProfile: UserProfile = { ...userProfile, ...updates };
     setUserProfile(nextProfile);
 
     if (fbUser) {
@@ -873,13 +767,9 @@ function ChatMeWorkspace() {
       createdAt: nowIso,
     };
 
-    // Write locally first (offline-first)
     setMessagesByConv((prev) => ({
       ...prev,
-      [activeConversation.id]: upsertChatMessage(
-        prev[activeConversation.id] || [],
-        optimisticMsg,
-      ),
+      [activeConversation.id]: upsertChatMessage(prev[activeConversation.id] || [], optimisticMsg),
     }));
 
     setConversations((prev) =>
@@ -897,26 +787,24 @@ function ChatMeWorkspace() {
         .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)),
     );
 
-    const queueEntry: OutboxQueueItem = {
-      clientMsgId,
-      conversationId: activeConversation.id,
-      recipientUid: activeConversation.peerUid,
-      body,
-      createdAt: nowIso,
-      attempts: 0,
-      nextRetryAt: Date.now(),
-    };
+    setOutboxQueue((prev) =>
+      enqueueOutbox(prev, {
+        clientMsgId,
+        conversationId: activeConversation.id,
+        recipientUid: activeConversation.peerUid,
+        body,
+        createdAt: nowIso,
+        attempts: 0,
+        nextRetryAt: Date.now(),
+      }),
+    );
 
-    setOutboxQueue((prev) => enqueueOutbox(prev, queueEntry));
-
-    // In Demo mode, if online & peer is online, trigger a realistic typing + reply
     if (isDemoMode && !effectiveOffline && activePeerContact?.online) {
       const targetConvId = activeConversation.id;
       const peerUid = activeConversation.peerUid;
       setTimeout(() => {
         setTypingByConv((prev) => ({ ...prev, [targetConvId]: true }));
-      }, 1050);
-
+      }, 900);
       setTimeout(() => {
         setTypingByConv((prev) => ({ ...prev, [targetConvId]: false }));
         const replyTime = new Date().toISOString();
@@ -925,7 +813,7 @@ function ChatMeWorkspace() {
           clientMsgId: makeClientId('reply'),
           conversationId: targetConvId,
           senderId: peerUid,
-          senderDeviceId: 'android_peer',
+          senderDeviceId: 'peer',
           type: 'TEXT',
           body: `Got it: "${body.slice(0, 60)}" — received clearly on ChatMe!`,
           encryptionVersion: 0,
@@ -938,30 +826,22 @@ function ChatMeWorkspace() {
           ...prev,
           [targetConvId]: upsertChatMessage(prev[targetConvId] || [], replyMsg),
         }));
-        setConversations((prev) =>
-          prev
-            .map((c) =>
-              c.id === targetConvId
-                ? {
-                    ...c,
-                    lastMessageText: replyMsg.body,
-                    lastMessageAt: replyTime,
-                    lastMessageSenderId: peerUid,
-                  }
-                : c,
-            )
-            .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)),
-        );
-      }, 2200);
+      }, 1900);
     }
   };
 
+  // Transition-only typing updates to Firestore (never writes on every keystroke)
   const handleTypingChange = (isTyping: boolean) => {
-    if (!activeConversation || effectiveOffline) return;
-    socketRef.current?.emit(isTyping ? 'typing:start' : 'typing:stop', {
-      conversationId: activeConversation.id,
-      recipientUid: activeConversation.peerUid,
-    });
+    if (!fbUser || !activeConversation || effectiveOffline) return;
+    if (lastTypingStateRef.current === isTyping) return;
+    lastTypingStateRef.current = isTyping;
+
+    const typingRef = doc(db, 'conversations', activeConversation.id, 'typing', fbUser.uid);
+    void setDoc(typingRef, {
+      uid: fbUser.uid,
+      isTyping,
+      updatedAt: serverTimestamp(),
+    }).catch(() => undefined);
   };
 
   if (!authReady && !isDemoMode) {
@@ -976,7 +856,6 @@ function ChatMeWorkspace() {
     return (
       <SignInView
         onGoogleSignIn={handleGoogleSignIn}
-        onStartDemo={handleStartDemo}
         isSigningIn={isSigningIn}
         authError={authError}
       />

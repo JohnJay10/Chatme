@@ -46,7 +46,7 @@
     },
     "UserDevice": {
       "title": "UserDevice",
-      "description": "Registered mobile or web device with FCM push token and E2EE public key metadata.",
+      "description": "Registered device with FCM push token metadata.",
       "type": "object",
       "properties": {
         "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -107,6 +107,17 @@
         "readAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "clientMsgId", "conversationId", "senderId", "senderDeviceId", "type", "body", "encryptionVersion", "status", "createdAt"]
+    },
+    "TypingIndicator": {
+      "title": "TypingIndicator",
+      "description": "Real-time typing state for a participant in a conversation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isTyping": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "isTyping", "updatedAt"]
     }
   },
   "firestore": {
@@ -137,6 +148,10 @@
     "/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
       "description": "Messages belonging to a conversation, gated by parent participant membership."
+    },
+    "/conversations/{conversationId}/typing/{userId}": {
+      "schema": { "$ref": "#/entities/TypingIndicator" },
+      "description": "Real-time typing indicator per participant in a conversation."
     }
   }
 }
