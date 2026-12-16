@@ -3,6 +3,7 @@ import {
   Bell,
   Check,
   Clock,
+  Inbox,
   LogOut,
   MessageSquare,
   Search,
@@ -11,6 +12,8 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   Wifi,
   WifiOff,
   X,
@@ -60,6 +63,10 @@ interface SidebarProps {
   outboxCount: number;
   pushEnabled: boolean;
   onTogglePush: () => Promise<void>;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  totalUnreadCount: number;
+  totalReceivedCount: number;
   onOpenMobileModal: () => void;
   onSignOut: () => void;
   isDemoMode: boolean;
@@ -88,6 +95,10 @@ export function Sidebar({
   outboxCount,
   pushEnabled,
   onTogglePush,
+  soundEnabled,
+  onToggleSound,
+  totalUnreadCount,
+  totalReceivedCount,
   onOpenMobileModal,
   onSignOut,
   isDemoMode,
@@ -199,11 +210,25 @@ export function Sidebar({
       } w-full md:w-[360px] lg:w-[390px] h-full flex-col bg-white border-r border-slate-200 shrink-0`}
     >
       {/* Top Bar */}
-      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
-        <ChatMeLogo size={34} />
+      <div className="px-3 sm:px-4 py-2.5 sm:py-3 pt-[max(0.625rem,env(safe-area-inset-top))] border-b border-slate-200 flex items-center justify-between gap-1.5 min-w-0">
+        <ChatMeLogo size={32} />
 
-        <div className="flex items-center gap-1">
-          <PWAInstallButton />
+        <div className="flex items-center gap-1 shrink-0">
+          <PWAInstallButton compact />
+          <button
+            type="button"
+            onClick={onToggleSound}
+            aria-label={soundEnabled ? 'Mute message alert sounds' : 'Enable message alert sounds'}
+            title={soundEnabled ? 'Sound alerts on' : 'Sound alerts muted'}
+            className={`min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              soundEnabled
+                ? 'bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA]'
+                : 'text-slate-400 hover:bg-slate-100'
+            }`}
+          >
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+
           <button
             type="button"
             onClick={onToggleOffline}
@@ -213,7 +238,7 @@ export function Sidebar({
                 ? 'Offline mode active — click to reconnect'
                 : 'Online — click to test offline queue'
             }
-            className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+            className={`min-h-[38px] px-2 sm:px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               isOfflineSimulated
                 ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
                 : 'bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA]'
@@ -224,7 +249,7 @@ export function Sidebar({
             ) : (
               <Wifi className="w-4 h-4 shrink-0" />
             )}
-            <span className="whitespace-nowrap">
+            <span className="hidden sm:inline whitespace-nowrap">
               {isOfflineSimulated ? 'Offline' : 'Online'}
             </span>
           </button>
@@ -232,9 +257,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={onOpenMobileModal}
-            aria-label="Vercel and phone install guide"
-            title="Vercel & Phone Install"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            aria-label="Phone install guide"
+            title="Phone Install Guide"
+            className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <Smartphone className="w-4 h-4" />
           </button>
@@ -244,7 +269,7 @@ export function Sidebar({
             onClick={onSignOut}
             aria-label="Sign out"
             title="Sign out"
-            className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
@@ -269,7 +294,7 @@ export function Sidebar({
 
       {/* Search */}
       {activeTab !== 'profile' && (
-        <div className="px-4 pt-3 pb-2">
+        <div className="px-3 sm:px-4 pt-3 pb-2">
           <label className="relative block">
             <span className="sr-only">Search chats, messages, or registered users</span>
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -282,14 +307,14 @@ export function Sidebar({
                   ? 'Search chats and messages...'
                   : 'Search contacts or registered users...'
               }
-              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
             />
           </label>
         </div>
       )}
 
       {/* Segmented Tabs */}
-      <div className="px-4 py-2 border-b border-slate-100">
+      <div className="px-3 sm:px-4 py-2 border-b border-slate-100">
         <div
           role="tablist"
           aria-label="ChatMe navigation"
@@ -300,21 +325,26 @@ export function Sidebar({
             role="tab"
             aria-selected={activeTab === 'chats'}
             onClick={() => onChangeTab('chats')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'chats'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" />
-            Chats
+            <span>Chats</span>
+            {totalUnreadCount > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'contacts'}
             onClick={() => onChangeTab('contacts')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'contacts'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -332,7 +362,7 @@ export function Sidebar({
             role="tab"
             aria-selected={activeTab === 'profile'}
             onClick={() => onChangeTab('profile')}
-            className={`min-h-[38px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'profile'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -345,9 +375,31 @@ export function Sidebar({
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
         {activeTab === 'chats' && (
           <div>
+            {/* General Incoming Messages Summary Bar */}
+            <div
+              data-testid="incoming-summary-bar"
+              className="px-4 py-2 bg-[#F8FAFC] border-b border-slate-100 flex items-center justify-between gap-2 text-xs"
+            >
+              <div className="flex items-center gap-1.5 text-slate-600 font-medium">
+                <Inbox className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                <span>Messages sent to you:</span>
+                <span className="font-bold text-slate-900 tabular-nums">
+                  {totalReceivedCount}
+                </span>
+              </div>
+              {totalUnreadCount > 0 ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EBF2FC] text-[#0E4DA4] font-bold tabular-nums">
+                  <Bell className="w-3 h-3" />
+                  {totalUnreadCount} unread
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400">All caught up</span>
+              )}
+            </div>
+
             <div className="divide-y divide-slate-100">
               {filteredConversations.length === 0 && matchingMessages.length === 0 ? (
                 <div className="px-6 py-12 text-center">
@@ -373,36 +425,65 @@ export function Sidebar({
                 filteredConversations.map((conv) => {
                   const peer = contactByUid.get(conv.peerUid);
                   const isActive = conv.id === activeConversationId;
+                  const hasUnread = conv.unreadCount > 0;
                   return (
                     <button
                       key={conv.id}
                       type="button"
                       onClick={() => onSelectConversation(conv.id)}
                       className={`w-full px-4 py-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[68px] ${
-                        isActive ? 'bg-[#EBF2FC]' : 'hover:bg-slate-50'
+                        isActive
+                          ? 'bg-[#EBF2FC]'
+                          : hasUnread
+                          ? 'bg-[#F5F8FC]/80 hover:bg-[#EBF2FC]/60'
+                          : 'hover:bg-slate-50'
                       }`}
                     >
-                      <Avatar
-                        name={conv.peerName}
-                        photoUrl={conv.peerPhotoUrl}
-                        online={peer?.online}
-                      />
+                      <div className="relative shrink-0">
+                        <Avatar
+                          name={conv.peerName}
+                          photoUrl={conv.peerPhotoUrl}
+                          online={peer?.online}
+                        />
+                        {hasUnread && (
+                          <span
+                            aria-label="New message alert"
+                            className="absolute -top-0.5 -left-0.5 w-3 h-3 rounded-full bg-[#0E4DA4] ring-2 ring-white animate-pulse"
+                          />
+                        )}
+                      </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-display text-sm font-semibold text-slate-900 truncate">
+                          <span
+                            className={`font-display text-sm truncate ${
+                              hasUnread ? 'font-bold text-slate-950' : 'font-semibold text-slate-900'
+                            }`}
+                          >
                             {conv.peerName}
                           </span>
-                          <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                          <span
+                            className={`text-[11px] tabular-nums shrink-0 ${
+                              hasUnread ? 'font-bold text-[#0E4DA4]' : 'text-slate-500'
+                            }`}
+                          >
                             {formatTimeShort(conv.lastMessageAt)}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 mt-0.5">
-                          <p className="text-xs text-slate-600 truncate">
+                          <p
+                            className={`text-xs truncate ${
+                              hasUnread ? 'font-semibold text-slate-900' : 'text-slate-600'
+                            }`}
+                          >
                             {conv.lastMessageText || 'Start a conversation'}
                           </p>
-                          {conv.unreadCount > 0 && (
-                            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#0E4DA4] text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0">
-                              {conv.unreadCount}
+                          {hasUnread && (
+                            <span
+                              aria-label={`${conv.unreadCount} unread messages`}
+                              className="min-w-[22px] h-5 px-1.5 rounded-full bg-[#0E4DA4] text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 tabular-nums shrink-0 shadow-xs"
+                            >
+                              <Bell className="w-2.5 h-2.5" />
+                              {conv.unreadCount > 99 ? '99+' : conv.unreadCount}
                             </span>
                           )}
                         </div>
@@ -754,7 +835,7 @@ export function Sidebar({
                   value={syncEmail}
                   onChange={(e) => setSyncEmail(e.target.value)}
                   placeholder={isDemoMode ? 'Try ada.nwosu@gmail.com' : 'friend@gmail.com'}
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-white border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
                 />
                 <button
                   type="submit"
@@ -804,7 +885,7 @@ export function Sidebar({
                 required
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#0E4DA4]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-[16px] sm:text-sm text-slate-900 focus:outline-none focus:border-[#0E4DA4]"
               />
             </div>
 
@@ -818,7 +899,7 @@ export function Sidebar({
                 maxLength={160}
                 value={about}
                 onChange={(e) => setAbout(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#0E4DA4]"
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 text-[16px] sm:text-sm text-slate-900 focus:outline-none focus:border-[#0E4DA4]"
               />
             </div>
 

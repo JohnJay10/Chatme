@@ -10,8 +10,11 @@ export interface PreparedMediaPayload {
   durationSec?: number;
 }
 
-const MAX_INLINE_DATA_URL_LENGTH = 720_000;
-const MAX_COMPRESSED_BYTES = 520_000;
+export const INLINE_ATTACHMENT_MAX_CHARS = 650_000;
+export const ATTACHMENT_CHUNK_CHARS = 450_000;
+export const MAX_IMAGE_BYTES = 18 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = 12 * 1024 * 1024;
+export const MAX_VOICE_BYTES = 5 * 1024 * 1024;
 
 export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
@@ -35,13 +38,15 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('Invalid or unsupported image file.'));
-    img.src = src;
-  });
+export function splitDataUrlIntoChunks(
+  dataUrl: string,
+  chunkSize = ATTACHMENT_CHUNK_CHARS,
+): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < dataUrl.length; i += chunkSize) {
+    chunks.push(dataUrl.slice(i, i + chunkSize));
+  }
+  return chunks;
 }
 
 function readVideoDuration(src: string): Promise<number> {
@@ -58,83 +63,36 @@ function readVideoDuration(src: string): Promise<number> {
 }
 
 /**
- * Low-data client-side image compression tuned for Nigerian mobile networks.
- * Resizes largest side to <= 1024px and steps quality until <= 220 KB.
+ * Preserves the exact original image without compression or resizing.
  */
-export async function compressImageFile(file: File): Promise<PreparedMediaPayload> {
-  const rawUrl = await blobToDataUrl(file);
-  const img = await loadImageElement(rawUrl);
-
-  const maxSide = 1024;
-  let width = img.naturalWidth || 800;
-  let height = img.naturalHeight || 600;
-  if (width > maxSide || height > maxSide) {
-    const ratio = Math.min(maxSide / width, maxSide / height);
-    width = Math.max(1, Math.round(width * ratio));
-    height = Math.max(1, Math.round(height * ratio));
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Image compression canvas is unavailable.');
-  }
-  ctx.drawImage(img, 0, 0, width, height);
-
-  const preferMime = 'image/webp';
-  const fallbackMime = 'image/jpeg';
-  let bestUrl = '';
-  let finalMime = preferMime;
-
-  for (const quality of [0.8, 0.65, 0.5, 0.35]) {
-    let candidate = canvas.toDataURL(preferMime, quality);
-    if (!candidate.startsWith(`data:${preferMime}`)) {
-      candidate = canvas.toDataURL(fallbackMime, quality);
-      finalMime = fallbackMime;
-    } else {
-      finalMime = preferMime;
-    }
-    bestUrl = candidate;
-    if (estimateDataUrlBytes(candidate) <= 220_000 && candidate.length <= MAX_INLINE_DATA_URL_LENGTH) {
-      break;
-    }
-  }
-
-  // Fallback downscale pass if still large
-  if (bestUrl.length > MAX_INLINE_DATA_URL_LENGTH) {
-    const smallCanvas = document.createElement('canvas');
-    smallCanvas.width = Math.max(1, Math.round(width * 0.6));
-    smallCanvas.height = Math.max(1, Math.round(height * 0.6));
-    const sCtx = smallCanvas.getContext('2d');
-    if (sCtx) {
-      sCtx.drawImage(canvas, 0, 0, smallCanvas.width, smallCanvas.height);
-      bestUrl = smallCanvas.toDataURL(fallbackMime, 0.5);
-      finalMime = fallbackMime;
-    }
-  }
-
-  return {
-    type: 'IMAGE',
-    dataUrl: bestUrl,
-    mimeType: finalMime,
-    fileName: file.name.slice(0, 180) || 'image.webp',
-    compressedBytes: estimateDataUrlBytes(bestUrl),
-    originalBytes: file.size || estimateDataUrlBytes(rawUrl),
-  };
-}
-
-export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload> {
-  if (file.size > MAX_COMPRESSED_BYTES) {
+export async function prepareOriginalImageFile(file: File): Promise<PreparedMediaPayload> {
+  if (file.size > MAX_IMAGE_BYTES) {
     throw new Error(
-      `Video is ${Math.round(file.size / 1024)} KB. Low-data inline video clips are capped at 500 KB (about 5–10s).`,
+      `Image is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum uncompressed photo size is 18 MB.`,
     );
   }
   const dataUrl = await blobToDataUrl(file);
-  if (dataUrl.length > MAX_INLINE_DATA_URL_LENGTH) {
-    throw new Error('Encoded video exceeds 500 KB inline sync limit.');
+  const byteSize = file.size || estimateDataUrlBytes(dataUrl);
+  return {
+    type: 'IMAGE',
+    dataUrl,
+    mimeType: file.type || 'image/jpeg',
+    fileName: file.name.slice(0, 180) || 'photo.jpg',
+    compressedBytes: byteSize,
+    originalBytes: byteSize,
+  };
+}
+
+// Kept as alias for backwards compatibility
+export const compressImageFile = prepareOriginalImageFile;
+
+export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload> {
+  if (file.size > MAX_MEDIA_BYTES) {
+    throw new Error(
+      `Video is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum video clip size is 12 MB.`,
+    );
   }
+  const dataUrl = await blobToDataUrl(file);
   const durationSec = await readVideoDuration(dataUrl);
   return {
     type: 'VIDEO',
@@ -148,15 +106,12 @@ export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload
 }
 
 export async function prepareDocumentFile(file: File): Promise<PreparedMediaPayload> {
-  if (file.size > MAX_COMPRESSED_BYTES) {
+  if (file.size > MAX_MEDIA_BYTES) {
     throw new Error(
-      `Document is ${Math.round(file.size / 1024)} KB. Inline document sharing is capped at 500 KB.`,
+      `Document is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum document size is 12 MB.`,
     );
   }
   const dataUrl = await blobToDataUrl(file);
-  if (dataUrl.length > MAX_INLINE_DATA_URL_LENGTH) {
-    throw new Error('Encoded document exceeds 500 KB inline sync limit.');
-  }
   return {
     type: 'DOCUMENT',
     dataUrl,
@@ -168,15 +123,17 @@ export async function prepareDocumentFile(file: File): Promise<PreparedMediaPayl
 }
 
 export async function prepareVoiceBlob(blob: Blob, durationSec: number): Promise<PreparedMediaPayload> {
-  if (blob.size > MAX_COMPRESSED_BYTES) {
-    throw new Error('Voice note exceeded 500 KB limit. Keep voice notes under 60 seconds.');
+  if (blob.size > MAX_VOICE_BYTES) {
+    throw new Error('Voice note exceeded 5 MB limit.');
   }
   const dataUrl = await blobToDataUrl(blob);
+  const mime = blob.type || 'audio/webm';
+  const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
   return {
     type: 'VOICE',
     dataUrl,
-    mimeType: blob.type || 'audio/webm',
-    fileName: `voice_${Date.now()}.webm`,
+    mimeType: mime,
+    fileName: `voice_${Date.now()}.${ext}`,
     compressedBytes: blob.size,
     originalBytes: blob.size,
     durationSec: Math.max(1, Math.round(durationSec)),

@@ -83,6 +83,28 @@ export interface ChatMessage {
   readAt?: string;
 }
 
+export type CallType = 'AUDIO' | 'VIDEO';
+export type CallStatus = 'RINGING' | 'CONNECTED' | 'ENDED' | 'DECLINED' | 'MISSED';
+
+export interface CallSession {
+  id: string;
+  conversationId: string;
+  participantIds: string[];
+  callerUid: string;
+  callerName: string;
+  callerPhotoUrl: string;
+  calleeUid: string;
+  calleeName: string;
+  calleePhotoUrl: string;
+  callType: CallType;
+  status: CallStatus;
+  offer?: { type: 'offer' | 'answer'; sdp: string };
+  answer?: { type: 'offer' | 'answer'; sdp: string };
+  createdAt: string;
+  updatedAt: string;
+  endedAt?: string;
+}
+
 export interface ConversationSummary {
   id: string;
   peerUid: string;
@@ -93,6 +115,7 @@ export interface ConversationSummary {
   lastMessageAt: string;
   lastMessageSenderId: string;
   unreadCount: number;
+  receivedCount?: number;
 }
 
 export interface OutboxQueueItem {

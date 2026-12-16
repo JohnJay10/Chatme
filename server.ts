@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import healthHandler from './api/health.js';
-import sessionHandler from './api/session.js';
+import healthHandler from './api/health.ts';
+import sessionHandler from './api/session.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';

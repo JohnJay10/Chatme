@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extractBearerToken, verifyFirebaseIdToken } from './_firebaseAuth.js';
+import { extractBearerToken, verifyFirebaseIdToken } from './_firebaseAuth.ts';
 
 interface ApiRequest extends IncomingMessage {
   method?: string;

@@ -108,7 +108,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "One-to-one direct conversation metadata.",
+      "description": "One-to-one direct conversation metadata with per-participant unread and received counts.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -117,6 +117,8 @@
         "lastMessageText": { "type": "string", "minLength": 0, "maxLength": 4000 },
         "lastMessageSenderId": { "type": "string", "minLength": 0, "maxLength": 128 },
         "lastMessageAt": { "type": "string", "format": "date-time" },
+        "unreadCounts": { "type": "object" },
+        "receivedCounts": { "type": "object" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -157,7 +159,7 @@
     },
     "MessageAttachment": {
       "title": "MessageAttachment",
-      "description": "Write-once compressed media payload (image, voice note, video, or document) separated from message state updates.",
+      "description": "Write-once media payload manifest (inline or chunked for uncompressed originals).",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -165,11 +167,27 @@
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "dataUrl": { "type": "string", "minLength": 0, "maxLength": 750000 },
+        "chunkCount": { "type": "number" },
         "byteSize": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "conversationId", "senderId", "mimeType", "fileName", "dataUrl", "byteSize", "createdAt"]
+    },
+    "AttachmentChunk": {
+      "title": "AttachmentChunk",
+      "description": "Ordered slice of a large uncompressed media attachment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "attachmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "number" },
+        "data": { "type": "string", "minLength": 1, "maxLength": 600000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "attachmentId", "conversationId", "senderId", "chunkIndex", "data", "createdAt"]
     },
     "TypingIndicator": {
       "title": "TypingIndicator",
@@ -181,6 +199,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "isTyping", "updatedAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "1-to-1 WebRTC voice/video call signaling session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "callerPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "calleeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "calleePhotoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
+        "status": { "type": "string", "enum": ["RINGING", "CONNECTED", "ENDED", "DECLINED", "MISSED"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "participantIds", "callerUid", "calleeUid", "callerName", "calleeName", "callType", "status", "createdAt", "updatedAt"]
+    },
+    "CallCandidate": {
+      "title": "CallCandidate",
+      "description": "WebRTC ICE candidate exchanged between call participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidate": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "sdpMid": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callId", "senderId", "candidate", "createdAt"]
     }
   },
   "firestore": {
@@ -222,11 +279,23 @@
     },
     "/conversations/{conversationId}/attachments/{attachmentId}": {
       "schema": { "$ref": "#/entities/MessageAttachment" },
-      "description": "Write-once compressed media blobs gated by parent conversation membership."
+      "description": "Write-once media attachment manifest gated by parent conversation membership."
+    },
+    "/conversations/{conversationId}/attachments/{attachmentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AttachmentChunk" },
+      "description": "Write-once attachment chunks for uncompressed original photos and large media."
     },
     "/conversations/{conversationId}/typing/{userId}": {
       "schema": { "$ref": "#/entities/TypingIndicator" },
       "description": "Real-time typing indicator per participant in a conversation."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "1-to-1 WebRTC call signaling sessions restricted to the 2 participant UIDs."
+    },
+    "/calls/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallCandidate" },
+      "description": "WebRTC ICE candidates belonging to a call session."
     }
   }
 }

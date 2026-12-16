@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileText, Film, Pause, Play, X } from 'lucide-react';
+import { Download, FileText, Film, Pause, Play, RefreshCw, X } from 'lucide-react';
 import {
   formatBytes,
   formatDurationSec,
@@ -11,15 +11,18 @@ interface MediaMessageContentProps {
   message: ChatMessage;
   isMine: boolean;
   onRequestHydrate?: (conversationId: string, attachmentId: string) => void;
+  attachmentError?: string | null;
 }
 
 export function MediaMessageContent({
   message,
   isMine,
   onRequestHydrate,
+  attachmentError,
 }: MediaMessageContentProps) {
   const safeUrl = validateSafeMediaUrl(message.mediaDataUrl);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
 
   // Voice note playback state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -29,10 +32,21 @@ export function MediaMessageContent({
   const [currentSec, setCurrentSec] = useState(0);
 
   useEffect(() => {
+    setImgFailed(false);
+  }, [safeUrl]);
+
+  useEffect(() => {
     if (!safeUrl && message.attachmentId && onRequestHydrate) {
       onRequestHydrate(message.conversationId, message.attachmentId);
     }
   }, [safeUrl, message.attachmentId, message.conversationId, onRequestHydrate]);
+
+  const handleRetryHydrate = () => {
+    if (message.attachmentId && onRequestHydrate) {
+      setImgFailed(false);
+      onRequestHydrate(message.conversationId, message.attachmentId);
+    }
+  };
 
   const toggleVoicePlay = () => {
     const el = audioRef.current;
@@ -52,17 +66,10 @@ export function MediaMessageContent({
     }
   };
 
-  const savedPercent =
-    message.mediaOriginalSize &&
-    message.mediaSize &&
-    message.mediaOriginalSize > message.mediaSize
-      ? Math.round(((message.mediaOriginalSize - message.mediaSize) / message.mediaOriginalSize) * 100)
-      : 0;
-
   if (message.type === 'IMAGE') {
     return (
-      <div className="space-y-1.5 mb-1.5">
-        {safeUrl ? (
+      <div className="space-y-1.5 mb-1.5 max-w-full">
+        {safeUrl && !imgFailed ? (
           <button
             type="button"
             onClick={() => setLightboxOpen(true)}
@@ -73,19 +80,57 @@ export function MediaMessageContent({
               src={safeUrl}
               alt={message.mediaName || 'Shared photo'}
               referrerPolicy="no-referrer"
-              className="max-h-64 w-auto object-cover"
+              onError={() => setImgFailed(true)}
+              className="max-h-72 max-w-full w-auto h-auto object-contain"
             />
           </button>
+        ) : attachmentError || imgFailed ? (
+          <div className="rounded-xl bg-slate-100 border border-slate-200 px-3.5 py-3 flex flex-col items-start gap-2 max-w-[240px]">
+            <p className="text-xs text-slate-600">
+              {attachmentError || 'Could not display photo on this device.'}
+            </p>
+            <div className="flex items-center gap-2">
+              {message.attachmentId && onRequestHydrate && (
+                <button
+                  type="button"
+                  onClick={handleRetryHydrate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0E4DA4] text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
+              {safeUrl && (
+                <a
+                  href={safeUrl}
+                  download={message.mediaName || 'photo'}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold"
+                >
+                  <Download className="w-3 h-3" />
+                  Save
+                </a>
+              )}
+            </div>
+          </div>
         ) : (
-          <div className="h-36 w-52 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-500">
-            Loading compressed photo...
+          <div className="h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+            <span>Loading photo...</span>
+            {message.attachmentId && onRequestHydrate && (
+              <button
+                type="button"
+                onClick={handleRetryHydrate}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Tap to reload
+              </button>
+            )}
           </div>
         )}
 
-        {(message.mediaSize || savedPercent > 0) && (
+        {message.mediaSize && (
           <p className="text-[11px] text-slate-500 tabular-nums">
-            {formatBytes(message.mediaSize)}
-            {savedPercent > 0 ? ` · ${savedPercent}% data saved` : ''}
+            {formatBytes(message.mediaSize)} · Original quality
           </p>
         )}
 
@@ -94,24 +139,41 @@ export function MediaMessageContent({
             role="dialog"
             aria-modal="true"
             aria-label="Image preview"
-            className="fixed inset-0 z-50 bg-slate-950/85 flex flex-col items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-slate-950/90 flex flex-col items-center justify-between p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
             onClick={() => setLightboxOpen(false)}
           >
-            <button
-              type="button"
-              onClick={() => setLightboxOpen(false)}
-              aria-label="Close image preview"
-              className="self-end mb-3 min-w-[44px] min-h-[44px] rounded-xl bg-white/10 text-white flex items-center justify-center hover:bg-white/20 cursor-pointer"
+            <div
+              className="w-full flex items-center justify-end gap-2"
+              onClick={(e) => e.stopPropagation()}
             >
-              <X className="w-5 h-5" />
-            </button>
+              <a
+                href={safeUrl}
+                download={message.mediaName || 'chatme-photo'}
+                aria-label="Download photo"
+                className="min-w-[44px] min-h-[44px] px-3 rounded-xl bg-white/15 text-white inline-flex items-center gap-1.5 text-xs font-semibold hover:bg-white/25"
+              >
+                <Download className="w-4 h-4" />
+                Save
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxOpen(false)}
+                aria-label="Close image preview"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-white/15 text-white flex items-center justify-center hover:bg-white/25 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
             <img
               src={safeUrl}
               alt={message.mediaName || 'Shared photo'}
               referrerPolicy="no-referrer"
               onClick={(e) => e.stopPropagation()}
-              className="max-h-[82dvh] max-w-full rounded-2xl object-contain"
+              className="max-h-[80dvh] max-w-full rounded-2xl object-contain"
             />
+            <p className="text-xs text-white/75 truncate max-w-full">
+              {message.mediaName || 'Photo'} {message.mediaSize ? `· ${formatBytes(message.mediaSize)}` : ''}
+            </p>
           </div>
         )}
       </div>
@@ -120,7 +182,7 @@ export function MediaMessageContent({
 
   if (message.type === 'VIDEO') {
     return (
-      <div className="space-y-1.5 mb-1.5">
+      <div className="space-y-1.5 mb-1.5 max-w-full">
         {safeUrl ? (
           <video
             controls
@@ -130,9 +192,9 @@ export function MediaMessageContent({
             className="max-h-64 w-full rounded-xl border border-slate-200 bg-slate-950"
           />
         ) : (
-          <div className="h-32 w-56 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center gap-2 text-xs text-slate-500">
+          <div className="h-32 w-56 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500">
             <Film className="w-4 h-4" />
-            Loading video clip...
+            <span>{attachmentError || 'Loading video clip...'}</span>
           </div>
         )}
         <p className="text-[11px] text-slate-500 tabular-nums">
@@ -179,7 +241,7 @@ export function MediaMessageContent({
 
   if (message.type === 'VOICE') {
     return (
-      <div className="mb-1 min-w-[210px] sm:min-w-[250px] flex items-center gap-2.5">
+      <div className="mb-1 min-w-[200px] sm:min-w-[250px] max-w-full flex items-center gap-2.5">
         {safeUrl && (
           <audio
             ref={audioRef}
@@ -195,7 +257,10 @@ export function MediaMessageContent({
             onTimeUpdate={(e) => {
               const el = e.currentTarget;
               setCurrentSec(el.currentTime);
-              const dur = el.duration && Number.isFinite(el.duration) ? el.duration : message.mediaDurationSec || 1;
+              const dur =
+                el.duration && Number.isFinite(el.duration)
+                  ? el.duration
+                  : message.mediaDurationSec || 1;
               setProgress(Math.min(100, Math.round((el.currentTime / Math.max(1, dur)) * 100)));
             }}
           />
@@ -219,9 +284,7 @@ export function MediaMessageContent({
             />
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-            <span>
-              {formatDurationSec(isPlaying ? currentSec : message.mediaDurationSec)}
-            </span>
+            <span>{formatDurationSec(isPlaying ? currentSec : message.mediaDurationSec)}</span>
             <span>{formatBytes(message.mediaSize)}</span>
           </div>
         </div>

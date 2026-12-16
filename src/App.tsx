@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -22,6 +31,7 @@ import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { ChatThread } from './components/ChatThread';
 import { MobileApkModal } from './components/MobileApkModal';
 import { ForwardModal } from './components/ForwardModal';
+import { CallOverlay } from './components/CallOverlay';
 import {
   enqueueOutbox,
   formatMessagePreview,
@@ -32,6 +42,8 @@ import {
   normalizeEmail,
   toggleReactionMap,
   upsertChatMessage,
+  type CallSession,
+  type CallType,
   type ChatMessage,
   type ContactItem,
   type ContactRequestItem,
@@ -41,11 +53,36 @@ import {
   type ReplySnapshot,
   type UserProfile,
 } from './lib/chatLogic';
-import type { PreparedMediaPayload } from './lib/mediaCompression';
+import {
+  INLINE_ATTACHMENT_MAX_CHARS,
+  splitDataUrlIntoChunks,
+  type PreparedMediaPayload,
+} from './lib/mediaCompression';
+import {
+  playMessageSound,
+  startIncomingRingtone,
+  startRingbackTone,
+  stopRingbackTone,
+  stopRingtone,
+  unlockAudio,
+} from './lib/soundEffects';
 import { buildInitialDemoState, DEMO_DIRECTORY_CANDIDATES } from './lib/demoSeed';
 
 const DEMO_STORAGE_KEY = 'chatme_demo_workspace_v2';
 const OUTBOX_STORAGE_PREFIX = 'chatme_outbox_v2_';
+const SOUND_STORAGE_KEY = 'chatme_sound_enabled_v1';
+
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+      ],
+    },
+  ],
+};
 
 function tsToIso(val: unknown): string {
   if (!val) return new Date().toISOString();
@@ -69,6 +106,68 @@ function getOrCreateDeviceId(): string {
   }
 }
 
+function mapAuthErrorMessage(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google Sign-In was canceled. Tap "Continue with Google" to try again.';
+    case 'auth/popup-blocked':
+      return 'Popup was blocked by your browser. Redirecting to Google Sign-In...';
+    case 'auth/network-request-failed':
+      return 'Network error while signing in. Check your internet connection and retry.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Auth settings.';
+    default:
+      return err instanceof Error ? err.message : 'Google Sign-In failed.';
+  }
+}
+
+function mapFirestoreDocToMessage(
+  docId: string,
+  convId: string,
+  data: Record<string, unknown>,
+  attachmentCache: Record<string, string>,
+): ChatMessage {
+  const attachmentId = data.attachmentId ? String(data.attachmentId) : undefined;
+  const cachedDataUrl = attachmentId ? attachmentCache[attachmentId] : undefined;
+  return {
+    id: docId,
+    clientMsgId: String(data.clientMsgId || docId),
+    conversationId: String(data.conversationId || convId),
+    senderId: String(data.senderId),
+    senderDeviceId: String(data.senderDeviceId || 'web'),
+    type: (data.type as ChatMessage['type']) || 'TEXT',
+    body: String(data.body || ''),
+    attachmentId,
+    mediaName: data.mediaName ? String(data.mediaName) : undefined,
+    mediaMime: data.mediaMime ? String(data.mediaMime) : undefined,
+    mediaSize: typeof data.mediaSize === 'number' ? data.mediaSize : undefined,
+    mediaOriginalSize:
+      typeof data.mediaOriginalSize === 'number' ? data.mediaOriginalSize : undefined,
+    mediaDurationSec:
+      typeof data.mediaDurationSec === 'number' ? data.mediaDurationSec : undefined,
+    mediaDataUrl: cachedDataUrl,
+    replyTo: data.replyTo ? (data.replyTo as ReplySnapshot) : undefined,
+    forwarded: Boolean(data.forwarded),
+    reactions:
+      data.reactions && typeof data.reactions === 'object'
+        ? (data.reactions as Record<string, string>)
+        : undefined,
+    editedAt: data.editedAt ? tsToIso(data.editedAt) : undefined,
+    deletedFor: Array.isArray(data.deletedFor) ? (data.deletedFor as string[]) : undefined,
+    deletedForEveryone: Boolean(data.deletedForEveryone),
+    encryptionVersion: 0,
+    status: (data.status as ChatMessage['status']) || 'SENT',
+    createdAt: tsToIso(data.createdAt),
+    deliveredAt: data.deliveredAt ? tsToIso(data.deliveredAt) : undefined,
+    readAt: data.readAt ? tsToIso(data.readAt) : undefined,
+  };
+}
+
 function ChatMeWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<FirebaseUser | null>(null);
@@ -87,6 +186,7 @@ function ChatMeWorkspace() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [messagesByConv, setMessagesByConv] = useState<Record<string, ChatMessage[]>>({});
   const [outboxQueue, setOutboxQueue] = useState<OutboxQueueItem[]>([]);
+  const [attachmentErrors, setAttachmentErrors] = useState<Record<string, string>>({});
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -100,15 +200,75 @@ function ChatMeWorkspace() {
   const [pushEnabled, setPushEnabled] = useState<boolean>(
     typeof Notification !== 'undefined' && Notification.permission === 'granted',
   );
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SOUND_STORAGE_KEY) !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
+
+  // WebRTC call state
+  const [activeCall, setActiveCall] = useState<CallSession | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isCameraOff, setIsCameraOff] = useState(false);
+  const [callError, setCallError] = useState<string | null>(null);
 
   const flushingRef = useRef(false);
   const lastTypingStateRef = useRef<boolean>(false);
   const attachmentCacheRef = useRef<Record<string, string>>({});
   const attachmentLoadingRef = useRef<Set<string>>(new Set());
   const syncedAcceptIdsRef = useRef<Set<string>>(new Set());
+  const seenIncomingMsgIdsRef = useRef<Set<string>>(new Set());
+  const initialMessagesLoadedConvsRef = useRef<Set<string>>(new Set());
+  const prevConvLastMsgRef = useRef<Record<string, string>>({});
+  const initialConvsLoadedRef = useRef(false);
+  const activeConvIdRef = useRef<string | null>(null);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+
+  // Call refs
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<CallSession | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const processedCandidateIdsRef = useRef<Set<string>>(new Set());
+  const appliedAnswerCallIdRef = useRef<string | null>(null);
+  const callTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const effectiveOffline = isOfflineSimulated || browserOffline;
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, String(soundEnabled));
+    } catch {
+      // ignore
+    }
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
+  // Unlock Web Audio on first user interaction for mobile browsers
+  useEffect(() => {
+    const handleUnlock = () => unlockAudio();
+    window.addEventListener('pointerdown', handleUnlock, { once: true });
+    window.addEventListener('keydown', handleUnlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
 
   // Browser online/offline status
   useEffect(() => {
@@ -122,13 +282,24 @@ function ChatMeWorkspace() {
     };
   }, []);
 
-  // Firebase Auth listener
+  // Firebase Auth listener + redirect result handler for mobile browsers
   useEffect(() => {
+    void getRedirectResult(auth).catch((err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code && code !== 'auth/no-auth-event') {
+        setAuthError(mapAuthErrorMessage(err));
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
       setAuthReady(true);
       if (user) {
         setIsDemoMode(false);
+        setAuthError(null);
       }
     });
     return unsub;
@@ -177,17 +348,32 @@ function ChatMeWorkspace() {
         }),
       );
     } catch {
-      // ignore
+      // QuotaExceededError on large uncompressed media in demo mode — keep in memory
     }
-  }, [isDemoMode, fbUser, userProfile, contacts, directoryUsers, contactRequests, conversations, messagesByConv]);
+  }, [
+    isDemoMode,
+    fbUser,
+    userProfile,
+    contacts,
+    directoryUsers,
+    contactRequests,
+    conversations,
+    messagesByConv,
+  ]);
 
-  // Persist Outbox queue locally
+  // Persist Outbox queue locally (safe against mobile 5MB localStorage quota)
   useEffect(() => {
     if (!userProfile) return;
+    const key = `${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`;
     try {
-      localStorage.setItem(`${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`, JSON.stringify(outboxQueue));
+      localStorage.setItem(key, JSON.stringify(outboxQueue));
     } catch {
-      // ignore
+      try {
+        const compact = outboxQueue.filter((q) => !q.mediaDataUrl || q.mediaDataUrl.length < 300_000);
+        localStorage.setItem(key, JSON.stringify(compact));
+      } catch {
+        // ignore quota errors
+      }
     }
   }, [userProfile, outboxQueue]);
 
@@ -272,7 +458,6 @@ function ChatMeWorkspace() {
           }
         }
 
-        // Sync non-PII public directory entry so registered users can discover & request each other
         const dirRef = doc(db, 'directory', uid);
         const dirSnap = await getDoc(dirRef);
         if (!dirSnap.exists()) {
@@ -360,6 +545,28 @@ function ChatMeWorkspace() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [authReady, fbUser, deviceId]);
+
+  const triggerIncomingMessageAlert = useCallback(
+    (senderName: string, previewText: string, convId: string) => {
+      if (soundEnabledRef.current) {
+        playMessageSound();
+      }
+      if (
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted' &&
+        (document.visibilityState !== 'visible' || activeConvIdRef.current !== convId)
+      ) {
+        try {
+          new Notification(senderName || 'New ChatMe Message', {
+            body: previewText || 'Sent you a message',
+          });
+        } catch {
+          // Notification constructor may not be supported on some mobile browsers
+        }
+      }
+    },
+    [],
+  );
 
   // Firestore real-time contacts, directory, contactRequests & conversations listeners
   useEffect(() => {
@@ -459,19 +666,51 @@ function ChatMeWorkspace() {
               ? (data.participantIds as string[])
               : [];
             const peerUid = participants.find((p) => p !== uid) || uid;
+            const unreadMap =
+              data.unreadCounts && typeof data.unreadCounts === 'object'
+                ? (data.unreadCounts as Record<string, unknown>)
+                : {};
+            const receivedMap =
+              data.receivedCounts && typeof data.receivedCounts === 'object'
+                ? (data.receivedCounts as Record<string, unknown>)
+                : {};
+            const rawUnread = Number(unreadMap[uid] ?? 0);
+            const rawReceived = Number(receivedMap[uid] ?? 0);
+            const lastMessageAt = tsToIso(data.lastMessageAt || data.updatedAt);
+            const lastMessageSenderId = String(data.lastMessageSenderId || '');
+            const lastMessageText = String(data.lastMessageText || '');
+
+            if (initialConvsLoadedRef.current) {
+              const prevSig = prevConvLastMsgRef.current[d.id];
+              const nextSig = `${lastMessageAt}|${lastMessageSenderId}|${lastMessageText}`;
+              if (
+                prevSig !== undefined &&
+                prevSig !== nextSig &&
+                lastMessageSenderId &&
+                lastMessageSenderId !== uid
+              ) {
+                if (activeConvIdRef.current !== d.id) {
+                  triggerIncomingMessageAlert('New message', lastMessageText, d.id);
+                }
+              }
+            }
+            prevConvLastMsgRef.current[d.id] = `${lastMessageAt}|${lastMessageSenderId}|${lastMessageText}`;
+
             return {
               id: d.id,
               peerUid,
               peerName: peerUid,
               peerEmail: '',
               peerPhotoUrl: '',
-              lastMessageText: String(data.lastMessageText || ''),
-              lastMessageAt: tsToIso(data.lastMessageAt || data.updatedAt),
-              lastMessageSenderId: String(data.lastMessageSenderId || ''),
-              unreadCount: 0,
+              lastMessageText,
+              lastMessageAt,
+              lastMessageSenderId,
+              unreadCount: Number.isFinite(rawUnread) && rawUnread > 0 ? rawUnread : 0,
+              receivedCount: Number.isFinite(rawReceived) && rawReceived > 0 ? rawReceived : 0,
             };
           })
           .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+        initialConvsLoadedRef.current = true;
         setConversations(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'conversations'),
@@ -483,7 +722,69 @@ function ChatMeWorkspace() {
       unsubRequests();
       unsubConvs();
     };
-  }, [authReady, fbUser]);
+  }, [authReady, fbUser, triggerIncomingMessageAlert]);
+
+  // Lightweight live listeners on user's recent conversations so unread counts, received total, and sound alerts stay 100% accurate
+  const watchedConvIdsKey = useMemo(
+    () =>
+      conversations
+        .slice(0, 15)
+        .map((c) => c.id)
+        .sort()
+        .join(','),
+    [conversations],
+  );
+
+  useEffect(() => {
+    if (!authReady || !fbUser || !fbUser.emailVerified || !watchedConvIdsKey) return;
+    const uid = fbUser.uid;
+    const convIds = watchedConvIdsKey.split(',').filter(Boolean);
+    const unsubs: (() => void)[] = [];
+
+    for (const convId of convIds) {
+      if (convId === activeConvId) continue; // Active conversation has its own 150-message listener below
+      const msgPath = `conversations/${convId}/messages`;
+      const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'desc'), limit(30));
+      const unsub = onSnapshot(
+        msgQuery,
+        (snapshot) => {
+          const msgs = snapshot.docs
+            .map((d) =>
+              mapFirestoreDocToMessage(
+                d.id,
+                convId,
+                d.data() as Record<string, unknown>,
+                attachmentCacheRef.current,
+              ),
+            )
+            .reverse();
+
+          const wasInitialized = initialMessagesLoadedConvsRef.current.has(convId);
+          for (const m of msgs) {
+            if (m.senderId !== uid && !seenIncomingMsgIdsRef.current.has(m.id)) {
+              seenIncomingMsgIdsRef.current.add(m.id);
+              if (wasInitialized) {
+                triggerIncomingMessageAlert(
+                  'New message',
+                  formatMessagePreview(m),
+                  convId,
+                );
+              }
+            }
+          }
+          initialMessagesLoadedConvsRef.current.add(convId);
+
+          setMessagesByConv((prev) => ({ ...prev, [convId]: msgs }));
+        },
+        () => undefined,
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, fbUser, watchedConvIdsKey, activeConvId, triggerIncomingMessageAlert]);
 
   // Sync accepted contact requests into my private /users/{uid}/contacts automatically
   useEffect(() => {
@@ -521,51 +822,32 @@ function ChatMeWorkspace() {
   // Real-time messages, peer typing, and peer presence listeners for active conversation
   useEffect(() => {
     if (!authReady || !fbUser || !fbUser.emailVerified || !activeConvId) return;
-
+    const uid = fbUser.uid;
     const msgPath = `conversations/${activeConvId}/messages`;
     const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(150));
     const unsubMsgs = onSnapshot(
       msgQuery,
       (snapshot) => {
-        const msgs: ChatMessage[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const attachmentId = data.attachmentId ? String(data.attachmentId) : undefined;
-          const cachedDataUrl = attachmentId ? attachmentCacheRef.current[attachmentId] : undefined;
-          return {
-            id: d.id,
-            clientMsgId: String(data.clientMsgId || d.id),
-            conversationId: String(data.conversationId || activeConvId),
-            senderId: String(data.senderId),
-            senderDeviceId: String(data.senderDeviceId || 'web'),
-            type: (data.type as ChatMessage['type']) || 'TEXT',
-            body: String(data.body || ''),
-            attachmentId,
-            mediaName: data.mediaName ? String(data.mediaName) : undefined,
-            mediaMime: data.mediaMime ? String(data.mediaMime) : undefined,
-            mediaSize: typeof data.mediaSize === 'number' ? data.mediaSize : undefined,
-            mediaOriginalSize:
-              typeof data.mediaOriginalSize === 'number' ? data.mediaOriginalSize : undefined,
-            mediaDurationSec:
-              typeof data.mediaDurationSec === 'number' ? data.mediaDurationSec : undefined,
-            mediaDataUrl: cachedDataUrl,
-            replyTo: data.replyTo ? (data.replyTo as ReplySnapshot) : undefined,
-            forwarded: Boolean(data.forwarded),
-            reactions:
-              data.reactions && typeof data.reactions === 'object'
-                ? (data.reactions as Record<string, string>)
-                : undefined,
-            editedAt: data.editedAt ? tsToIso(data.editedAt) : undefined,
-            deletedFor: Array.isArray(data.deletedFor)
-              ? (data.deletedFor as string[])
-              : undefined,
-            deletedForEveryone: Boolean(data.deletedForEveryone),
-            encryptionVersion: 0,
-            status: (data.status as ChatMessage['status']) || 'SENT',
-            createdAt: tsToIso(data.createdAt),
-            deliveredAt: data.deliveredAt ? tsToIso(data.deliveredAt) : undefined,
-            readAt: data.readAt ? tsToIso(data.readAt) : undefined,
-          };
-        });
+        const msgs: ChatMessage[] = snapshot.docs.map((d) =>
+          mapFirestoreDocToMessage(
+            d.id,
+            activeConvId,
+            d.data() as Record<string, unknown>,
+            attachmentCacheRef.current,
+          ),
+        );
+
+        const wasInitialized = initialMessagesLoadedConvsRef.current.has(activeConvId);
+        for (const m of msgs) {
+          if (m.senderId !== uid && !seenIncomingMsgIdsRef.current.has(m.id)) {
+            seenIncomingMsgIdsRef.current.add(m.id);
+            if (wasInitialized && soundEnabledRef.current) {
+              playMessageSound();
+            }
+          }
+        }
+        initialMessagesLoadedConvsRef.current.add(activeConvId);
+
         setMessagesByConv((prev) => ({ ...prev, [activeConvId]: msgs }));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, msgPath),
@@ -614,14 +896,17 @@ function ChatMeWorkspace() {
     };
   }, [authReady, fbUser, activeConvId, activeConvPeerUid]);
 
-  // Mark incoming messages in active conversation as READ in Firestore
+  // Mark incoming messages in active conversation as READ in Firestore & clear conversation unread badge
   useEffect(() => {
     if (!fbUser || !activeConvId || effectiveOffline) return;
     const msgs = messagesByConv[activeConvId] || [];
     const unreadFromPeer = msgs.filter(
       (m) => m.senderId !== fbUser.uid && m.status !== 'READ',
     );
-    if (unreadFromPeer.length === 0) return;
+    const activeConvDoc = conversations.find((c) => c.id === activeConvId);
+    const needsUnreadReset = Boolean(activeConvDoc && activeConvDoc.unreadCount > 0);
+
+    if (unreadFromPeer.length === 0 && !needsUnreadReset) return;
 
     const markRead = async () => {
       for (const m of unreadFromPeer) {
@@ -635,15 +920,40 @@ function ChatMeWorkspace() {
           // Ignore race if already updated
         }
       }
+      if (needsUnreadReset) {
+        try {
+          await updateDoc(doc(db, 'conversations', activeConvId), {
+            [`unreadCounts.${fbUser.uid}`]: 0,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Ignore if legacy rules haven't been re-deployed yet
+        }
+      }
     };
 
     void markRead();
-  }, [fbUser, activeConvId, messagesByConv, effectiveOffline]);
+  }, [fbUser, activeConvId, messagesByConv, conversations, effectiveOffline]);
 
+  // Enrich conversations with contact metadata + accurate unread & received counts
   const enrichedConversations = useMemo(() => {
     const contactByUid = new Map(contacts.map((c) => [c.contactUid, c]));
     const dirByUid = new Map(directoryUsers.map((d) => [d.uid, d]));
+    const myUid = userProfile?.uid || '';
+
     return conversations.map((c) => {
+      const msgs = messagesByConv[c.id] || [];
+      const loadedUnread = myUid
+        ? msgs.filter((m) => m.senderId !== myUid && m.status !== 'READ' && !m.deletedForEveryone).length
+        : 0;
+      const loadedReceived = myUid
+        ? msgs.filter((m) => m.senderId !== myUid && !m.deletedForEveryone).length
+        : 0;
+
+      const unreadCount =
+        activeConvId === c.id ? 0 : Math.max(c.unreadCount || 0, loadedUnread);
+      const receivedCount = Math.max(c.receivedCount || 0, loadedReceived);
+
       const peer = contactByUid.get(c.peerUid);
       if (peer) {
         return {
@@ -651,6 +961,8 @@ function ChatMeWorkspace() {
           peerName: peer.displayName,
           peerEmail: peer.email,
           peerPhotoUrl: peer.photoUrl,
+          unreadCount,
+          receivedCount,
         };
       }
       const dir = dirByUid.get(c.peerUid);
@@ -659,11 +971,36 @@ function ChatMeWorkspace() {
           ...c,
           peerName: dir.displayName,
           peerPhotoUrl: dir.photoUrl,
+          unreadCount,
+          receivedCount,
         };
       }
-      return c;
+      return {
+        ...c,
+        unreadCount,
+        receivedCount,
+      };
     });
-  }, [conversations, contacts, directoryUsers]);
+  }, [conversations, contacts, directoryUsers, messagesByConv, userProfile?.uid, activeConvId]);
+
+  const totalUnreadCount = useMemo(
+    () => enrichedConversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [enrichedConversations],
+  );
+
+  const totalReceivedCount = useMemo(
+    () => enrichedConversations.reduce((sum, c) => sum + (c.receivedCount || 0), 0),
+    [enrichedConversations],
+  );
+
+  // Reflect unread badge in browser tab title
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title =
+      totalUnreadCount > 0
+        ? `(${totalUnreadCount}) ChatMe — Real-Time Messaging`
+        : 'ChatMe — Real-Time Messaging';
+  }, [totalUnreadCount]);
 
   const activeConversation = useMemo(
     () => enrichedConversations.find((c) => c.id === activeConvId) || null,
@@ -675,7 +1012,7 @@ function ChatMeWorkspace() {
     return contacts.find((c) => c.contactUid === activeConversation.peerUid) || null;
   }, [activeConversation, contacts]);
 
-  // Lazy-hydrate write-once attachment blobs into memory cache
+  // Lazy-hydrate attachment blobs (single-doc or chunked uncompressed original media)
   const handleRequestHydrateAttachment = useCallback(
     async (conversationId: string, attachmentId: string) => {
       if (!fbUser || !attachmentId) return;
@@ -691,28 +1028,68 @@ function ChatMeWorkspace() {
       }
       if (attachmentLoadingRef.current.has(attachmentId)) return;
       attachmentLoadingRef.current.add(attachmentId);
+      setAttachmentErrors((prev) => {
+        if (!(attachmentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[attachmentId];
+        return next;
+      });
+
       try {
-        const snap = await getDoc(
-          doc(db, 'conversations', conversationId, 'attachments', attachmentId),
-        );
-        if (snap.exists()) {
-          const dataUrl = String(snap.data().dataUrl || '');
-          if (dataUrl) {
-            attachmentCacheRef.current[attachmentId] = dataUrl;
-            setMessagesByConv((prev) => ({
-              ...prev,
-              [conversationId]: (prev[conversationId] || []).map((m) =>
-                m.attachmentId === attachmentId ? { ...m, mediaDataUrl: dataUrl } : m,
-              ),
-            }));
-          }
+        const attRef = doc(db, 'conversations', conversationId, 'attachments', attachmentId);
+        let snap = await getDoc(attRef);
+        if (!snap.exists()) {
+          await new Promise((r) => setTimeout(r, 650));
+          snap = await getDoc(attRef);
+        }
+        if (!snap.exists()) {
+          setAttachmentErrors((prev) => ({
+            ...prev,
+            [attachmentId]: 'Media attachment is still syncing. Tap retry.',
+          }));
+          return;
+        }
+
+        const data = snap.data();
+        let dataUrl = String(data.dataUrl || '');
+        const chunkCount = Number(data.chunkCount || 0);
+
+        if (!dataUrl && chunkCount >= 2) {
+          const chunksQuery = query(
+            collection(db, 'conversations', conversationId, 'attachments', attachmentId, 'chunks'),
+            orderBy('chunkIndex', 'asc'),
+            limit(64),
+          );
+          const chunksSnap = await getDocs(chunksQuery);
+          const ordered = chunksSnap.docs
+            .map((cd) => ({
+              idx: Number(cd.data().chunkIndex ?? 0),
+              chunk: String(cd.data().data || ''),
+            }))
+            .sort((a, b) => a.idx - b.idx);
+          dataUrl = ordered.map((o) => o.chunk).join('');
+        }
+
+        if (dataUrl) {
+          attachmentCacheRef.current[attachmentId] = dataUrl;
+          setMessagesByConv((prev) => ({
+            ...prev,
+            [conversationId]: (prev[conversationId] || []).map((m) =>
+              m.attachmentId === attachmentId ? { ...m, mediaDataUrl: dataUrl } : m,
+            ),
+          }));
+        } else {
+          setAttachmentErrors((prev) => ({
+            ...prev,
+            [attachmentId]: 'Photo data unavailable. Tap retry.',
+          }));
         }
       } catch (err) {
-        handleFirestoreError(
-          err,
-          OperationType.GET,
-          `conversations/${conversationId}/attachments/${attachmentId}`,
-        );
+        console.error('Attachment hydration error:', err);
+        setAttachmentErrors((prev) => ({
+          ...prev,
+          [attachmentId]: 'Unable to load photo. Check connection and retry.',
+        }));
       } finally {
         attachmentLoadingRef.current.delete(attachmentId);
       }
@@ -720,7 +1097,7 @@ function ChatMeWorkspace() {
     [fbUser],
   );
 
-  // Sequential offline outbox flush to Firestore (including attachments)
+  // Sequential offline outbox flush to Firestore (with chunked uncompressed attachment support)
   const flushOutbox = useCallback(async () => {
     if (effectiveOffline || flushingRef.current || outboxQueue.length === 0 || !userProfile) {
       return;
@@ -739,16 +1116,65 @@ function ChatMeWorkspace() {
               'attachments',
               item.attachmentId,
             );
-            await setDoc(attRef, {
-              id: item.attachmentId,
-              conversationId: item.conversationId,
-              senderId: userProfile.uid,
-              mimeType: item.mediaMime || 'application/octet-stream',
-              fileName: item.mediaName || 'attachment',
-              dataUrl: item.mediaDataUrl,
-              byteSize: Math.min(600000, item.mediaSize || item.mediaDataUrl.length),
-              createdAt: serverTimestamp(),
-            });
+            const rawByteSize = Math.min(
+              25_000_000,
+              Math.max(0, Math.round(item.mediaSize || item.mediaDataUrl.length)),
+            );
+
+            if (item.mediaDataUrl.length <= INLINE_ATTACHMENT_MAX_CHARS) {
+              await setDoc(attRef, {
+                id: item.attachmentId,
+                conversationId: item.conversationId,
+                senderId: userProfile.uid,
+                mimeType: (item.mediaMime || 'application/octet-stream').slice(0, 120),
+                fileName: (item.mediaName || 'attachment').slice(0, 200),
+                dataUrl: item.mediaDataUrl,
+                byteSize: Math.min(600_000, rawByteSize),
+                createdAt: serverTimestamp(),
+              });
+            } else {
+              const chunks = splitDataUrlIntoChunks(item.mediaDataUrl);
+              await setDoc(attRef, {
+                id: item.attachmentId,
+                conversationId: item.conversationId,
+                senderId: userProfile.uid,
+                mimeType: (item.mediaMime || 'application/octet-stream').slice(0, 120),
+                fileName: (item.mediaName || 'attachment').slice(0, 200),
+                dataUrl: '',
+                chunkCount: chunks.length,
+                byteSize: rawByteSize,
+                createdAt: serverTimestamp(),
+              });
+              for (let idx = 0; idx < chunks.length; idx += 5) {
+                const slice = chunks.slice(idx, idx + 5);
+                await Promise.all(
+                  slice.map((chunkData, offset) => {
+                    const chunkIndex = idx + offset;
+                    const chunkId = `chunk_${chunkIndex}`;
+                    return setDoc(
+                      doc(
+                        db,
+                        'conversations',
+                        item.conversationId,
+                        'attachments',
+                        item.attachmentId!,
+                        'chunks',
+                        chunkId,
+                      ),
+                      {
+                        id: chunkId,
+                        attachmentId: item.attachmentId,
+                        conversationId: item.conversationId,
+                        senderId: userProfile.uid,
+                        chunkIndex,
+                        data: chunkData,
+                        createdAt: serverTimestamp(),
+                      },
+                    );
+                  }),
+                );
+              }
+            }
             attachmentCacheRef.current[item.attachmentId] = item.mediaDataUrl;
           }
 
@@ -792,12 +1218,25 @@ function ChatMeWorkspace() {
             mediaName: item.mediaName,
             mediaDurationSec: item.mediaDurationSec,
           });
-          await updateDoc(doc(db, 'conversations', item.conversationId), {
-            lastMessageText: previewText.slice(0, 400),
-            lastMessageSenderId: userProfile.uid,
-            lastMessageAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const convRef = doc(db, 'conversations', item.conversationId);
+          try {
+            await updateDoc(convRef, {
+              lastMessageText: previewText.slice(0, 400),
+              lastMessageSenderId: userProfile.uid,
+              lastMessageAt: serverTimestamp(),
+              [`unreadCounts.${item.recipientUid}`]: increment(1),
+              [`receivedCounts.${item.recipientUid}`]: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Fallback for older deployed rules without unreadCounts/receivedCounts
+            await updateDoc(convRef, {
+              lastMessageText: previewText.slice(0, 400),
+              lastMessageSenderId: userProfile.uid,
+              lastMessageAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         } else {
           await new Promise((r) => setTimeout(r, 150));
           setMessagesByConv((prev) => ({
@@ -871,19 +1310,524 @@ function ChatMeWorkspace() {
     }
   }, [effectiveOffline, outboxQueue.length, flushOutbox]);
 
+  // --- WebRTC Voice & Video Call Engine ---
+  const cleanupCallResources = useCallback(() => {
+    stopRingtone();
+    stopRingbackTone();
+    if (callTimeoutRef.current) {
+      clearTimeout(callTimeoutRef.current);
+      callTimeoutRef.current = null;
+    }
+    if (pcRef.current) {
+      try {
+        pcRef.current.onicecandidate = null;
+        pcRef.current.ontrack = null;
+        pcRef.current.close();
+      } catch {
+        // ignore
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    pendingIceCandidatesRef.current = [];
+    processedCandidateIdsRef.current.clear();
+    appliedAnswerCallIdRef.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+    setIsMuted(false);
+    setIsCameraOff(false);
+  }, []);
+
+  // Listen for incoming / active calls in Firestore
+  useEffect(() => {
+    if (!authReady || !fbUser || !fbUser.emailVerified) return;
+    const uid = fbUser.uid;
+    const callsQuery = query(
+      collection(db, 'calls'),
+      where('participantIds', 'array-contains', uid),
+      limit(10),
+    );
+
+    const unsub = onSnapshot(
+      callsQuery,
+      (snapshot) => {
+        const nowMs = Date.now();
+        const docs: CallSession[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            conversationId: String(data.conversationId || ''),
+            participantIds: Array.isArray(data.participantIds) ? (data.participantIds as string[]) : [],
+            callerUid: String(data.callerUid || ''),
+            callerName: String(data.callerName || 'ChatMe User'),
+            callerPhotoUrl: String(data.callerPhotoUrl || ''),
+            calleeUid: String(data.calleeUid || ''),
+            calleeName: String(data.calleeName || 'ChatMe User'),
+            calleePhotoUrl: String(data.calleePhotoUrl || ''),
+            callType: (data.callType as CallType) || 'AUDIO',
+            status: (data.status as CallSession['status']) || 'ENDED',
+            offer: data.offer as CallSession['offer'],
+            answer: data.answer as CallSession['answer'],
+            createdAt: tsToIso(data.createdAt),
+            updatedAt: tsToIso(data.updatedAt),
+            endedAt: data.endedAt ? tsToIso(data.endedAt) : undefined,
+          };
+        });
+
+        const currentActive = activeCallRef.current;
+        if (currentActive) {
+          const updated = docs.find((c) => c.id === currentActive.id);
+          if (!updated) {
+            cleanupCallResources();
+            setActiveCall(null);
+            return;
+          }
+          setActiveCall(updated);
+          if (updated.status === 'CONNECTED') {
+            stopRingtone();
+            stopRingbackTone();
+            if (callTimeoutRef.current) {
+              clearTimeout(callTimeoutRef.current);
+              callTimeoutRef.current = null;
+            }
+            if (
+              updated.callerUid === uid &&
+              updated.answer &&
+              pcRef.current &&
+              appliedAnswerCallIdRef.current !== updated.id
+            ) {
+              appliedAnswerCallIdRef.current = updated.id;
+              void pcRef.current
+                .setRemoteDescription(new RTCSessionDescription(updated.answer))
+                .then(async () => {
+                  const queued = [...pendingIceCandidatesRef.current];
+                  pendingIceCandidatesRef.current = [];
+                  for (const cand of queued) {
+                    await pcRef.current?.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+                  }
+                })
+                .catch(() => undefined);
+            }
+          } else if (
+            updated.status === 'ENDED' ||
+            updated.status === 'DECLINED' ||
+            updated.status === 'MISSED'
+          ) {
+            cleanupCallResources();
+            if (callCleanupTimerRef.current) clearTimeout(callCleanupTimerRef.current);
+            callCleanupTimerRef.current = setTimeout(() => {
+              setActiveCall((cur) => (cur?.id === updated.id ? null : cur));
+            }, 1400);
+          }
+          return;
+        }
+
+        // No current active call — check for recent incoming RINGING call
+        const incoming = docs
+          .filter((c) => {
+            if (c.calleeUid !== uid || c.status !== 'RINGING') return false;
+            const ageMs = nowMs - Date.parse(c.updatedAt);
+            return Number.isNaN(ageMs) || ageMs < 90_000;
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+
+        if (incoming) {
+          if (callCleanupTimerRef.current) {
+            clearTimeout(callCleanupTimerRef.current);
+            callCleanupTimerRef.current = null;
+          }
+          setCallError(null);
+          setActiveCall(incoming);
+          startIncomingRingtone();
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'granted' &&
+            document.visibilityState !== 'visible'
+          ) {
+            try {
+              new Notification(`Incoming ${incoming.callType === 'VIDEO' ? 'Video' : 'Voice'} Call`, {
+                body: `${incoming.callerName} is calling you on ChatMe`,
+              });
+            } catch {
+              // ignore
+            }
+          }
+        }
+      },
+      () => undefined,
+    );
+
+    return unsub;
+  }, [authReady, fbUser, cleanupCallResources]);
+
+  // Listen for remote ICE candidates for active call
+  useEffect(() => {
+    if (!fbUser || !activeCall?.id) return;
+    if (activeCall.status !== 'RINGING' && activeCall.status !== 'CONNECTED') return;
+
+    const uid = fbUser.uid;
+    const candQuery = query(
+      collection(db, 'calls', activeCall.id, 'candidates'),
+      orderBy('createdAt', 'asc'),
+      limit(100),
+    );
+    const unsub = onSnapshot(
+      candQuery,
+      (snapshot) => {
+        for (const d of snapshot.docs) {
+          if (processedCandidateIdsRef.current.has(d.id)) continue;
+          const data = d.data();
+          if (String(data.senderId) === uid) continue;
+          processedCandidateIdsRef.current.add(d.id);
+
+          const candidateInit: RTCIceCandidateInit = {
+            candidate: String(data.candidate || ''),
+            sdpMid: data.sdpMid === null || data.sdpMid === undefined ? null : String(data.sdpMid),
+            sdpMLineIndex:
+              typeof data.sdpMLineIndex === 'number' ? data.sdpMLineIndex : null,
+          };
+
+          const pc = pcRef.current;
+          if (pc && pc.remoteDescription) {
+            void pc.addIceCandidate(new RTCIceCandidate(candidateInit)).catch(() => undefined);
+          } else {
+            pendingIceCandidatesRef.current.push(candidateInit);
+          }
+        }
+      },
+      () => undefined,
+    );
+
+    return unsub;
+  }, [fbUser, activeCall?.id, activeCall?.status]);
+
+  useEffect(() => {
+    return () => {
+      cleanupCallResources();
+      if (callCleanupTimerRef.current) clearTimeout(callCleanupTimerRef.current);
+    };
+  }, [cleanupCallResources]);
+
+  const handleStartCall = async (callType: CallType) => {
+    if (!userProfile || !activeConversation) return;
+    unlockAudio();
+    setCallError(null);
+
+    if (activeCall) {
+      setCallError('You are already in a call.');
+      return;
+    }
+
+    if (isDemoMode && !fbUser) {
+      const demoCallId = makeClientId('call');
+      const nowIso = new Date().toISOString();
+      const demoCall: CallSession = {
+        id: demoCallId,
+        conversationId: activeConversation.id,
+        participantIds: [userProfile.uid, activeConversation.peerUid].sort(),
+        callerUid: userProfile.uid,
+        callerName: userProfile.displayName,
+        callerPhotoUrl: userProfile.photoUrl,
+        calleeUid: activeConversation.peerUid,
+        calleeName: activeConversation.peerName,
+        calleePhotoUrl: activeConversation.peerPhotoUrl,
+        callType,
+        status: 'RINGING',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setActiveCall(demoCall);
+      startRingbackTone();
+      setTimeout(() => {
+        stopRingbackTone();
+        setActiveCall((cur) =>
+          cur?.id === demoCallId ? { ...cur, status: 'CONNECTED', updatedAt: new Date().toISOString() } : cur,
+        );
+      }, 2000);
+      return;
+    }
+
+    if (!fbUser) return;
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof RTCPeerConnection === 'undefined'
+    ) {
+      setCallError('Voice and video calls are not supported on this browser.');
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: callType === 'VIDEO' ? { facingMode: 'user' } : false,
+      });
+    } catch {
+      setCallError(
+        callType === 'VIDEO'
+          ? 'Camera or microphone permission was denied. Please allow access to call.'
+          : 'Microphone permission was denied. Please allow microphone access to call.',
+      );
+      return;
+    }
+
+    const callId = makeClientId('call');
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    pcRef.current = pc;
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setIsMuted(false);
+    setIsCameraOff(false);
+
+    const incomingStream = new MediaStream();
+    setRemoteStream(incomingStream);
+
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    pc.ontrack = (event) => {
+      event.streams[0]?.getTracks().forEach((track) => incomingStream.addTrack(track));
+      setRemoteStream(new MediaStream(incomingStream.getTracks()));
+    };
+
+    pc.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      const candId = makeClientId('ice');
+      void setDoc(doc(db, 'calls', callId, 'candidates', candId), {
+        id: candId,
+        callId,
+        senderId: userProfile.uid,
+        candidate: event.candidate.candidate,
+        sdpMid: event.candidate.sdpMid ?? null,
+        sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
+        createdAt: serverTimestamp(),
+      }).catch(() => undefined);
+    };
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      const nowIso = new Date().toISOString();
+      const participants = [userProfile.uid, activeConversation.peerUid].sort();
+      const newCall: CallSession = {
+        id: callId,
+        conversationId: activeConversation.id,
+        participantIds: participants,
+        callerUid: userProfile.uid,
+        callerName: userProfile.displayName.slice(0, 80),
+        callerPhotoUrl: (userProfile.photoUrl || '').slice(0, 1024),
+        calleeUid: activeConversation.peerUid,
+        calleeName: activeConversation.peerName.slice(0, 80) || 'ChatMe Contact',
+        calleePhotoUrl: (activeConversation.peerPhotoUrl || '').slice(0, 1024),
+        callType,
+        status: 'RINGING',
+        offer: { type: 'offer', sdp: offer.sdp || '' },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setActiveCall(newCall);
+      startRingbackTone();
+
+      await setDoc(doc(db, 'calls', callId), {
+        id: callId,
+        conversationId: activeConversation.id,
+        participantIds: participants,
+        callerUid: userProfile.uid,
+        callerName: newCall.callerName,
+        callerPhotoUrl: newCall.callerPhotoUrl,
+        calleeUid: activeConversation.peerUid,
+        calleeName: newCall.calleeName,
+        calleePhotoUrl: newCall.calleePhotoUrl,
+        callType,
+        status: 'RINGING',
+        offer: { type: 'offer', sdp: offer.sdp || '' },
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      callTimeoutRef.current = setTimeout(() => {
+        if (activeCallRef.current?.id === callId && activeCallRef.current.status === 'RINGING') {
+          void updateDoc(doc(db, 'calls', callId), {
+            status: 'MISSED',
+            endedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined);
+        }
+      }, 45_000);
+    } catch (err) {
+      cleanupCallResources();
+      setActiveCall(null);
+      setCallError(err instanceof Error ? err.message : 'Unable to start call.');
+    }
+  };
+
+  const handleAcceptCall = async () => {
+    const call = activeCallRef.current;
+    if (!call || !userProfile) return;
+    unlockAudio();
+    stopRingtone();
+    setCallError(null);
+
+    if (isDemoMode && !fbUser) {
+      setActiveCall((cur) => (cur ? { ...cur, status: 'CONNECTED' } : cur));
+      return;
+    }
+
+    if (!fbUser || !call.offer) return;
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: call.callType === 'VIDEO' ? { facingMode: 'user' } : false,
+      });
+    } catch {
+      setCallError('Permission denied for microphone/camera.');
+      return;
+    }
+
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    pcRef.current = pc;
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setIsMuted(false);
+    setIsCameraOff(false);
+
+    const incomingStream = new MediaStream();
+    setRemoteStream(incomingStream);
+
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    pc.ontrack = (event) => {
+      event.streams[0]?.getTracks().forEach((track) => incomingStream.addTrack(track));
+      setRemoteStream(new MediaStream(incomingStream.getTracks()));
+    };
+
+    pc.onicecandidate = (event) => {
+      if (!event.candidate) return;
+      const candId = makeClientId('ice');
+      void setDoc(doc(db, 'calls', call.id, 'candidates', candId), {
+        id: candId,
+        callId: call.id,
+        senderId: userProfile.uid,
+        candidate: event.candidate.candidate,
+        sdpMid: event.candidate.sdpMid ?? null,
+        sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
+        createdAt: serverTimestamp(),
+      }).catch(() => undefined);
+    };
+
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+      const queued = [...pendingIceCandidatesRef.current];
+      pendingIceCandidatesRef.current = [];
+      for (const cand of queued) {
+        await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+      }
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+
+      await updateDoc(doc(db, 'calls', call.id), {
+        status: 'CONNECTED',
+        answer: { type: 'answer', sdp: answer.sdp || '' },
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      cleanupCallResources();
+      setCallError(err instanceof Error ? err.message : 'Unable to answer call.');
+    }
+  };
+
+  const handleDeclineCall = async () => {
+    const call = activeCallRef.current;
+    cleanupCallResources();
+    setActiveCall(null);
+    if (!call || !fbUser) return;
+    try {
+      await updateDoc(doc(db, 'calls', call.id), {
+        status: 'DECLINED',
+        endedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEndCall = async () => {
+    const call = activeCallRef.current;
+    cleanupCallResources();
+    setActiveCall(null);
+    if (!call || !fbUser) return;
+    try {
+      await updateDoc(doc(db, 'calls', call.id), {
+        status: 'ENDED',
+        endedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleMute = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextMuted = !isMuted;
+    stream.getAudioTracks().forEach((t) => {
+      t.enabled = !nextMuted;
+    });
+    setIsMuted(nextMuted);
+  };
+
+  const handleToggleCamera = () => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    const nextOff = !isCameraOff;
+    stream.getVideoTracks().forEach((t) => {
+      t.enabled = !nextOff;
+    });
+    setIsCameraOff(nextOff);
+  };
+
+  // --- Auth & Account Actions ---
   const handleGoogleSignIn = async () => {
+    unlockAudio();
     setIsSigningIn(true);
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(mapAuthErrorMessage(redirectErr));
+        }
+      } else {
+        setAuthError(mapAuthErrorMessage(err));
+      }
     } finally {
       setIsSigningIn(false);
     }
   };
 
   const handleSignOut = async () => {
+    cleanupCallResources();
+    setActiveCall(null);
     if (fbUser) {
       try {
         await updateDoc(doc(db, 'presence', fbUser.uid), {
@@ -907,6 +1851,7 @@ function ChatMeWorkspace() {
   };
 
   const handleSelectConversation = (convId: string, targetMsgId?: string) => {
+    unlockAudio();
     setActiveConvId(convId);
     setJumpToMessageId(targetMsgId || null);
     setConversations((prev) =>
@@ -1223,6 +2168,7 @@ function ChatMeWorkspace() {
               lastMessageAt: new Date().toISOString(),
               lastMessageSenderId: '',
               unreadCount: 0,
+              receivedCount: 0,
             },
             ...prev,
           ];
@@ -1234,6 +2180,7 @@ function ChatMeWorkspace() {
   );
 
   const handleStartChatWithContact = async (contact: ContactItem) => {
+    unlockAudio();
     const convId = await ensureConversationForPeer({
       uid: contact.contactUid,
       displayName: contact.displayName,
@@ -1320,7 +2267,7 @@ function ChatMeWorkspace() {
     setPushEnabled(granted);
     if (granted) {
       new Notification('ChatMe Notifications Enabled', {
-        body: 'You will receive alerts for incoming BiroBlue messages.',
+        body: 'You will receive alerts for incoming BiroBlue messages and calls.',
       });
     }
   };
@@ -1429,15 +2376,33 @@ function ChatMeWorkspace() {
               type: 'TEXT',
               body: `Got it: "${payload.body.slice(0, 60)}" — received clearly on ChatMe!`,
               encryptionVersion: 0,
-              status: 'READ',
+              status: activeConvIdRef.current === targetConvId ? 'READ' : 'DELIVERED',
               createdAt: replyTime,
               deliveredAt: replyTime,
-              readAt: replyTime,
+              readAt: activeConvIdRef.current === targetConvId ? replyTime : undefined,
             };
+            if (soundEnabledRef.current) {
+              playMessageSound();
+            }
             setMessagesByConv((prev) => ({
               ...prev,
               [targetConvId]: upsertChatMessage(prev[targetConvId] || [], replyMsg),
             }));
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === targetConvId
+                  ? {
+                      ...c,
+                      lastMessageText: replyMsg.body,
+                      lastMessageAt: replyTime,
+                      lastMessageSenderId: recipientUid,
+                      unreadCount:
+                        activeConvIdRef.current === targetConvId ? 0 : (c.unreadCount || 0) + 1,
+                      receivedCount: (c.receivedCount || 0) + 1,
+                    }
+                  : c,
+              ),
+            );
           }, 1700);
         }
       }
@@ -1677,6 +2642,10 @@ function ChatMeWorkspace() {
         outboxCount={outboxQueue.length}
         pushEnabled={pushEnabled}
         onTogglePush={handleTogglePush}
+        soundEnabled={soundEnabled}
+        onToggleSound={() => setSoundEnabled((v) => !v)}
+        totalUnreadCount={totalUnreadCount}
+        totalReceivedCount={totalReceivedCount}
         onOpenMobileModal={() => setMobileModalOpen(true)}
         onSignOut={handleSignOut}
         isDemoMode={isDemoMode}
@@ -1700,8 +2669,26 @@ function ChatMeWorkspace() {
         onToggleReaction={handleToggleReaction}
         onOpenForward={(msg) => setForwardingMessage(msg)}
         onRequestHydrateAttachment={(cid, aid) => void handleRequestHydrateAttachment(cid, aid)}
+        attachmentErrors={attachmentErrors}
+        onStartCall={(type) => void handleStartCall(type)}
         onTypingChange={handleTypingChange}
         onFlushOutbox={() => void flushOutbox()}
+      />
+
+      <CallOverlay
+        call={activeCall}
+        currentUid={userProfile.uid}
+        localStream={localStream}
+        remoteStream={remoteStream}
+        isMuted={isMuted}
+        isCameraOff={isCameraOff}
+        callError={callError}
+        onAccept={() => void handleAcceptCall()}
+        onDecline={() => void handleDeclineCall()}
+        onEnd={() => void handleEndCall()}
+        onToggleMute={handleToggleMute}
+        onToggleCamera={handleToggleCamera}
+        onDismissError={() => setCallError(null)}
       />
 
       <ForwardModal

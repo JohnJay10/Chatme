@@ -2,7 +2,7 @@ import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
-export function PWAInstallButton() {
+export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -13,10 +13,13 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => void install()}
-        className="min-h-[40px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] transition-colors cursor-pointer whitespace-nowrap"
+        title="Install ChatMe App"
+        className={`min-h-[36px] sm:min-h-[40px] ${
+          compact ? 'px-2 sm:px-3' : 'px-3'
+        } rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] transition-colors cursor-pointer whitespace-nowrap`}
       >
-        <Download className="w-3.5 h-3.5" />
-        Install App
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className={compact ? 'hidden sm:inline' : ''}>Install App</span>
       </button>
     );
   }
@@ -27,10 +30,13 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="min-h-[40px] px-3 rounded-xl border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#DCE8FA] transition-colors cursor-pointer whitespace-nowrap"
+          title="Install ChatMe on iOS"
+          className={`min-h-[36px] sm:min-h-[40px] ${
+            compact ? 'px-2 sm:px-3' : 'px-3'
+          } rounded-xl border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#DCE8FA] transition-colors cursor-pointer whitespace-nowrap`}
         >
-          <Download className="w-3.5 h-3.5" />
-          Install iOS
+          <Download className="w-3.5 h-3.5 shrink-0" />
+          <span className={compact ? 'hidden sm:inline' : ''}>Install iOS</span>
         </button>
 
         {showIOSGuide && (

@@ -132,9 +132,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidParticipantCountMap(m, participantIds) {
+      return m is map
+        && m.size() <= 2
+        && m.keys().hasOnly(participantIds)
+        && (!(participantIds[0] in m) || (m[participantIds[0]] is int && m[participantIds[0]] >= 0))
+        && (!(participantIds[1] in m) || (m[participantIds[1]] is int && m[participantIds[1]] >= 0));
+    }
+
     function isValidConversation(data, conversationId) {
       return data.keys().hasAll(['id', 'type', 'participantIds', 'createdBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'type', 'participantIds', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'type', 'participantIds', 'lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'receivedCounts', 'createdBy', 'createdAt', 'updatedAt'])
         && data.id == conversationId
         && data.type == 'DIRECT'
         && data.participantIds is list
@@ -145,6 +153,8 @@ service cloud.firestore {
         && (!('lastMessageText' in data) || (data.lastMessageText is string && data.lastMessageText.size() <= 4000))
         && (!('lastMessageSenderId' in data) || (data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128))
         && (!('lastMessageAt' in data) || data.lastMessageAt is timestamp)
+        && (!('unreadCounts' in data) || isValidParticipantCountMap(data.unreadCounts, data.participantIds))
+        && (!('receivedCounts' in data) || isValidParticipantCountMap(data.receivedCounts, data.participantIds))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -193,14 +203,28 @@ service cloud.firestore {
 
     function isValidAttachment(data, conversationId, attachmentId) {
       return data.keys().hasAll(['id', 'conversationId', 'senderId', 'mimeType', 'fileName', 'dataUrl', 'byteSize', 'createdAt'])
-        && data.keys().hasOnly(['id', 'conversationId', 'senderId', 'mimeType', 'fileName', 'dataUrl', 'byteSize', 'createdAt'])
+        && data.keys().hasOnly(['id', 'conversationId', 'senderId', 'mimeType', 'fileName', 'dataUrl', 'chunkCount', 'byteSize', 'createdAt'])
         && data.id == attachmentId
         && data.conversationId == conversationId
         && isValidId(data.senderId)
         && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
-        && data.dataUrl is string && data.dataUrl.size() >= 1 && data.dataUrl.size() <= 750000
-        && data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 600000
+        && data.dataUrl is string && data.dataUrl.size() <= 750000
+        && (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 64))
+        && (('chunkCount' in data && data.chunkCount >= 2) ? true : data.dataUrl.size() >= 1)
+        && data.byteSize is int && data.byteSize >= 0 && data.byteSize <= 25000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAttachmentChunk(data, conversationId, attachmentId, chunkId) {
+      return data.keys().hasAll(['id', 'attachmentId', 'conversationId', 'senderId', 'chunkIndex', 'data', 'createdAt'])
+        && data.keys().hasOnly(['id', 'attachmentId', 'conversationId', 'senderId', 'chunkIndex', 'data', 'createdAt'])
+        && data.id == chunkId
+        && data.attachmentId == attachmentId
+        && data.conversationId == conversationId
+        && isValidId(data.senderId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 64
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 600000
         && data.createdAt is timestamp;
     }
 
@@ -212,9 +236,62 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSdp(sdp) {
+      return sdp is map
+        && sdp.keys().hasAll(['type', 'sdp'])
+        && sdp.keys().hasOnly(['type', 'sdp'])
+        && sdp.type in ['offer', 'answer']
+        && sdp.sdp is string && sdp.sdp.size() >= 1 && sdp.sdp.size() <= 20000;
+    }
+
+    function isValidCall(data, callId) {
+      return data.keys().hasAll(['id', 'conversationId', 'participantIds', 'callerUid', 'calleeUid', 'callerName', 'calleeName', 'callType', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'conversationId', 'participantIds', 'callerUid', 'callerName', 'callerPhotoUrl', 'calleeUid', 'calleeName', 'calleePhotoUrl', 'callType', 'status', 'offer', 'answer', 'createdAt', 'updatedAt', 'endedAt'])
+        && data.id == callId
+        && isValidId(data.conversationId)
+        && data.participantIds is list
+        && data.participantIds.size() == 2
+        && data.participantIds[0] is string && isValidId(data.participantIds[0])
+        && data.participantIds[1] is string && isValidId(data.participantIds[1])
+        && data.participantIds[0] != data.participantIds[1]
+        && isValidId(data.callerUid)
+        && isValidId(data.calleeUid)
+        && data.callerUid != data.calleeUid
+        && data.callerUid in data.participantIds
+        && data.calleeUid in data.participantIds
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80
+        && (!('callerPhotoUrl' in data) || (data.callerPhotoUrl is string && data.callerPhotoUrl.size() <= 1024))
+        && data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 80
+        && (!('calleePhotoUrl' in data) || (data.calleePhotoUrl is string && data.calleePhotoUrl.size() <= 1024))
+        && data.callType in ['AUDIO', 'VIDEO']
+        && data.status in ['RINGING', 'CONNECTED', 'ENDED', 'DECLINED', 'MISSED']
+        && (!('offer' in data) || isValidSdp(data.offer))
+        && (!('answer' in data) || isValidSdp(data.answer))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    function isValidIceCandidate(data, callId, candidateId) {
+      return data.keys().hasAll(['id', 'callId', 'senderId', 'candidate', 'createdAt'])
+        && data.keys().hasOnly(['id', 'callId', 'senderId', 'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.id == candidateId
+        && data.callId == callId
+        && isValidId(data.senderId)
+        && data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 4096
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32))
+        && data.createdAt is timestamp;
+    }
+
     function isConversationMember(conversationId) {
       return exists(/databases/$(database)/documents/conversations/$(conversationId))
         && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
+    }
+
+    function isCallMember(callId) {
+      return exists(/databases/$(database)/documents/calls/$(callId))
+        && request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantIds;
     }
 
     // --- Collection Rules ---
@@ -391,7 +468,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().participantIds == existing().participantIds
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt']);
+        && (
+          // Action 1: Message sent updates preview and unread/received counters
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'receivedCounts', 'updatedAt'])
+          ||
+          // Action 2: Participant marks conversation read by resetting only their own unread count
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['unreadCounts', 'updatedAt'])
+            && (!(request.auth.uid in incoming().unreadCounts) || incoming().unreadCounts[request.auth.uid] == 0)
+            && (!('unreadCounts' in existing()) || incoming().unreadCounts.diff(existing().unreadCounts).affectedKeys().hasOnly([request.auth.uid]))
+          )
+        );
 
       match /messages/{messageId} {
         allow get: if isVerifiedUser()
@@ -488,6 +575,33 @@ service cloud.firestore {
           && isValidId(attachmentId)
           && isConversationMember(conversationId)
           && existing().senderId == request.auth.uid;
+
+        match /chunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isConversationMember(conversationId);
+          allow list: if isVerifiedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isConversationMember(conversationId);
+          allow create: if isVerifiedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isValidAttachmentChunk(incoming(), conversationId, attachmentId, chunkId)
+            && isConversationMember(conversationId)
+            && incoming().senderId == request.auth.uid
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isVerifiedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isConversationMember(conversationId)
+            && existing().senderId == request.auth.uid;
+        }
       }
 
       match /typing/{userId} {
@@ -508,6 +622,97 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['isTyping', 'updatedAt']);
+      }
+    }
+
+    match /calls/{callId} {
+      allow get: if isVerifiedUser()
+        && isValidId(callId)
+        && resource != null
+        && request.auth.uid in existing().participantIds;
+      allow list: if isVerifiedUser()
+        && request.auth.uid in existing().participantIds;
+      allow create: if isVerifiedUser()
+        && isValidId(callId)
+        && isValidCall(incoming(), callId)
+        && incoming().callerUid == request.auth.uid
+        && incoming().status == 'RINGING'
+        && ('offer' in incoming())
+        && isConversationMember(incoming().conversationId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(callId)
+        && isValidCall(incoming(), callId)
+        && request.auth.uid in existing().participantIds
+        && existing().status in ['RINGING', 'CONNECTED']
+        && incoming().id == existing().id
+        && incoming().conversationId == existing().conversationId
+        && incoming().participantIds == existing().participantIds
+        && incoming().callerUid == existing().callerUid
+        && incoming().calleeUid == existing().calleeUid
+        && incoming().callType == existing().callType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Callee accepts ringing call with SDP answer
+          (
+            existing().status == 'RINGING'
+            && request.auth.uid == existing().calleeUid
+            && incoming().status == 'CONNECTED'
+            && ('answer' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
+          )
+          ||
+          // Action 2: Callee declines ringing call
+          (
+            existing().status == 'RINGING'
+            && request.auth.uid == existing().calleeUid
+            && incoming().status == 'DECLINED'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+          ||
+          // Action 3: Caller marks unanswered call as missed
+          (
+            existing().status == 'RINGING'
+            && request.auth.uid == existing().callerUid
+            && incoming().status == 'MISSED'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+          ||
+          // Action 4: Either participant ends the call
+          (
+            incoming().status == 'ENDED'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(callId)
+        && request.auth.uid in existing().participantIds;
+
+      match /candidates/{candidateId} {
+        allow get: if isVerifiedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallMember(callId);
+        allow list: if isVerifiedUser()
+          && isValidId(callId)
+          && isCallMember(callId);
+        allow create: if isVerifiedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isValidIceCandidate(incoming(), callId, candidateId)
+          && isCallMember(callId)
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallMember(callId);
       }
     }
   }

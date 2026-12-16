@@ -124,7 +124,7 @@ export function ForwardModal({
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Search contacts or chats..."
-              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+              className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
             />
           </label>
         </div>
