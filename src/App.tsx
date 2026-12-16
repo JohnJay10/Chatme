@@ -228,7 +228,7 @@ function ChatMeWorkspace() {
         const defaultName = fbUser.displayName?.trim() || email.split('@')[0] || 'ChatMe User';
         let activeName = defaultName.slice(0, 80);
         let activeAbout = 'Hey there! I am using ChatMe.';
-        let activePhoto = fbUser.photoURL || '';
+        let activePhoto = (fbUser.photoURL || '').slice(0, 1024);
 
         if (!snap.exists()) {
           const newUser = {
@@ -256,9 +256,9 @@ function ChatMeWorkspace() {
           }
         } else {
           const data = snap.data();
-          activeName = String(data.displayName || defaultName).slice(0, 80);
+          activeName = String(data.displayName || defaultName).trim().slice(0, 80) || 'ChatMe User';
           activeAbout = String(data.about || '').slice(0, 160);
-          activePhoto = String(data.photoUrl || '');
+          activePhoto = String(data.photoUrl || '').slice(0, 1024);
           if (!cancelled) {
             setUserProfile({
               uid,
@@ -499,19 +499,24 @@ function ChatMeWorkspace() {
       }
       syncedAcceptIdsRef.current.add(req.id);
       const isPeerSender = req.fromUid === peerUid;
-      const peerName = isPeerSender ? req.fromName : req.toName;
-      const peerAbout = isPeerSender ? req.fromAbout : req.toAbout;
-      const peerPhoto = isPeerSender ? req.fromPhotoUrl : req.toPhotoUrl;
+      const peerName = (isPeerSender ? req.fromName : req.toName).trim().slice(0, 80) || 'ChatMe Contact';
+      const peerAbout = (isPeerSender ? req.fromAbout : req.toAbout).slice(0, 160);
+      const peerPhoto = (isPeerSender ? req.fromPhotoUrl : req.toPhotoUrl).slice(0, 1024);
 
       void setDoc(doc(db, 'users', myUid, 'contacts', peerUid), {
         contactUid: peerUid,
-        displayName: peerName || 'ChatMe Contact',
-        about: peerAbout || '',
-        photoUrl: peerPhoto || '',
+        displayName: peerName,
+        about: peerAbout,
+        photoUrl: peerPhoto,
         addedAt: serverTimestamp(),
       }).catch(() => undefined);
     }
   }, [fbUser, contactRequests, contacts]);
+
+  const activeConvPeerUid = useMemo(
+    () => conversations.find((c) => c.id === activeConvId)?.peerUid || null,
+    [conversations, activeConvId],
+  );
 
   // Real-time messages, peer typing, and peer presence listeners for active conversation
   useEffect(() => {
@@ -566,16 +571,13 @@ function ChatMeWorkspace() {
       (err) => handleFirestoreError(err, OperationType.LIST, msgPath),
     );
 
-    const activeConv = conversations.find((c) => c.id === activeConvId);
-    const peerUid = activeConv?.peerUid;
-
     let unsubTyping = () => {};
     let unsubPresence = () => {};
 
-    if (peerUid) {
-      const typingPath = `conversations/${activeConvId}/typing/${peerUid}`;
+    if (activeConvPeerUid) {
+      const typingPath = `conversations/${activeConvId}/typing/${activeConvPeerUid}`;
       unsubTyping = onSnapshot(
-        doc(db, 'conversations', activeConvId, 'typing', peerUid),
+        doc(db, 'conversations', activeConvId, 'typing', activeConvPeerUid),
         (snap) => {
           const isTyping = snap.exists() ? Boolean(snap.data().isTyping) : false;
           setTypingByConv((prev) => ({ ...prev, [activeConvId]: isTyping }));
@@ -583,15 +585,15 @@ function ChatMeWorkspace() {
         (err) => handleFirestoreError(err, OperationType.GET, typingPath),
       );
 
-      const presPath = `presence/${peerUid}`;
+      const presPath = `presence/${activeConvPeerUid}`;
       unsubPresence = onSnapshot(
-        doc(db, 'presence', peerUid),
+        doc(db, 'presence', activeConvPeerUid),
         (snap) => {
           if (!snap.exists()) return;
           const data = snap.data();
           setContacts((prev) =>
             prev.map((c) =>
-              c.contactUid === peerUid
+              c.contactUid === activeConvPeerUid
                 ? {
                     ...c,
                     online: Boolean(data.online),
@@ -610,7 +612,7 @@ function ChatMeWorkspace() {
       unsubTyping();
       unsubPresence();
     };
-  }, [authReady, fbUser, activeConvId, conversations]);
+  }, [authReady, fbUser, activeConvId, activeConvPeerUid]);
 
   // Mark incoming messages in active conversation as READ in Firestore
   useEffect(() => {
@@ -935,17 +937,36 @@ function ChatMeWorkspace() {
         }
         const idx = idxSnap.data();
         const contactUid = String(idx.uid);
-        await setDoc(doc(db, 'users', fbUser.uid, 'contacts', contactUid), {
-          contactUid,
-          displayName: String(idx.displayName || email.split('@')[0]),
-          email,
-          about: String(idx.about || ''),
-          photoUrl: String(idx.photoUrl || ''),
-          addedAt: serverTimestamp(),
-        });
-        return { ok: true, message: `${idx.displayName || email} added to Contacts.` };
+        const contactName =
+          String(idx.displayName || email.split('@')[0]).trim().slice(0, 80) || 'ChatMe Contact';
+        const contactAbout = String(idx.about || '').slice(0, 160);
+        const contactPhoto = String(idx.photoUrl || '').slice(0, 1024);
+        const contactRef = doc(db, 'users', fbUser.uid, 'contacts', contactUid);
+        const existingContact = await getDoc(contactRef);
+        if (existingContact.exists()) {
+          await updateDoc(contactRef, {
+            displayName: contactName,
+            email,
+            about: contactAbout,
+            photoUrl: contactPhoto,
+          });
+        } else {
+          await setDoc(contactRef, {
+            contactUid,
+            displayName: contactName,
+            email,
+            about: contactAbout,
+            photoUrl: contactPhoto,
+            addedAt: serverTimestamp(),
+          });
+        }
+        return { ok: true, message: `${contactName} added to Contacts.` };
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, 'emailIndex');
+        console.error('Sync contact failed:', err);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to sync Gmail contact right now.',
+        };
       }
     }
 
@@ -965,49 +986,72 @@ function ChatMeWorkspace() {
     return { ok: true, message: `${newContact.displayName} added to Contacts.` };
   };
 
-  const handleSendContactRequest = async (target: DirectoryUser) => {
-    if (!userProfile || target.uid === userProfile.uid) return;
+  const handleSendContactRequest = async (
+    target: DirectoryUser,
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!userProfile || target.uid === userProfile.uid) {
+      return { ok: false, message: 'Cannot send a request to this user.' };
+    }
     const reqId = makeDirectConversationId(userProfile.uid, target.uid);
     const participants = [userProfile.uid, target.uid].sort();
 
+    const fromName = (userProfile.displayName || 'ChatMe User').trim().slice(0, 80) || 'ChatMe User';
+    const fromAbout = (userProfile.about || '').slice(0, 160);
+    const fromPhotoUrl = (userProfile.photoUrl || '').slice(0, 1024);
+    const toName = (target.displayName || 'ChatMe User').trim().slice(0, 80) || 'ChatMe User';
+    const toAbout = (target.about || '').slice(0, 160);
+    const toPhotoUrl = (target.photoUrl || '').slice(0, 1024);
+
     if (fbUser) {
-      const reqRef = doc(db, 'contactRequests', reqId);
-      const existingSnap = await getDoc(reqRef);
       try {
-        if (existingSnap.exists() && existingSnap.data().status === 'DECLINED') {
-          await updateDoc(reqRef, {
-            fromUid: userProfile.uid,
-            toUid: target.uid,
-            fromName: userProfile.displayName,
-            fromAbout: userProfile.about,
-            fromPhotoUrl: userProfile.photoUrl,
-            toName: target.displayName,
-            toAbout: target.about,
-            toPhotoUrl: target.photoUrl,
-            status: 'PENDING',
-            updatedAt: serverTimestamp(),
-          });
-        } else if (!existingSnap.exists()) {
-          await setDoc(reqRef, {
-            id: reqId,
-            participantIds: participants,
-            fromUid: userProfile.uid,
-            toUid: target.uid,
-            fromName: userProfile.displayName,
-            fromAbout: userProfile.about,
-            fromPhotoUrl: userProfile.photoUrl,
-            toName: target.displayName,
-            toAbout: target.about,
-            toPhotoUrl: target.photoUrl,
-            status: 'PENDING',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        const reqRef = doc(db, 'contactRequests', reqId);
+        const existingSnap = await getDoc(reqRef);
+        if (existingSnap.exists()) {
+          const status = String(existingSnap.data().status || '');
+          if (status === 'DECLINED') {
+            await updateDoc(reqRef, {
+              fromUid: userProfile.uid,
+              toUid: target.uid,
+              fromName,
+              fromAbout,
+              fromPhotoUrl,
+              toName,
+              toAbout,
+              toPhotoUrl,
+              status: 'PENDING',
+              updatedAt: serverTimestamp(),
+            });
+            return { ok: true, message: `Request sent again to ${toName}.` };
+          }
+          if (status === 'ACCEPTED') {
+            return { ok: true, message: `${toName} is already in your contacts.` };
+          }
+          return { ok: true, message: `Request already pending for ${toName}.` };
         }
+
+        await setDoc(reqRef, {
+          id: reqId,
+          participantIds: participants,
+          fromUid: userProfile.uid,
+          toUid: target.uid,
+          fromName,
+          fromAbout,
+          fromPhotoUrl,
+          toName,
+          toAbout,
+          toPhotoUrl,
+          status: 'PENDING',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return { ok: true, message: `Contact request sent to ${toName}.` };
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `contactRequests/${reqId}`);
+        console.error('Send contact request failed:', err);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Failed to send contact request.',
+        };
       }
-      return;
     }
 
     const now = new Date().toISOString();
@@ -1018,12 +1062,12 @@ function ChatMeWorkspace() {
         participantIds: participants,
         fromUid: userProfile.uid,
         toUid: target.uid,
-        fromName: userProfile.displayName,
-        fromAbout: userProfile.about,
-        fromPhotoUrl: userProfile.photoUrl,
-        toName: target.displayName,
-        toAbout: target.about,
-        toPhotoUrl: target.photoUrl,
+        fromName,
+        fromAbout,
+        fromPhotoUrl,
+        toName,
+        toAbout,
+        toPhotoUrl,
         status: 'PENDING',
         createdAt: idx >= 0 ? prev[idx].createdAt : now,
         updatedAt: now,
@@ -1033,33 +1077,61 @@ function ChatMeWorkspace() {
       copy[idx] = nextReq;
       return copy;
     });
+    return { ok: true, message: `Contact request sent to ${toName}.` };
   };
 
-  const handleRespondContactRequest = async (req: ContactRequestItem, accept: boolean) => {
-    if (!userProfile) return;
+  const handleRespondContactRequest = async (
+    req: ContactRequestItem,
+    accept: boolean,
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (!userProfile) return { ok: false, message: 'Sign in required.' };
+
+    const toName = (userProfile.displayName || 'ChatMe User').trim().slice(0, 80) || 'ChatMe User';
+    const toAbout = (userProfile.about || '').slice(0, 160);
+    const toPhotoUrl = (userProfile.photoUrl || '').slice(0, 1024);
+    const fromName = (req.fromName || 'ChatMe Contact').trim().slice(0, 80) || 'ChatMe Contact';
+    const fromAbout = (req.fromAbout || '').slice(0, 160);
+    const fromPhotoUrl = (req.fromPhotoUrl || '').slice(0, 1024);
 
     if (fbUser) {
       try {
         await updateDoc(doc(db, 'contactRequests', req.id), {
           status: accept ? 'ACCEPTED' : 'DECLINED',
-          toName: userProfile.displayName,
-          toAbout: userProfile.about,
-          toPhotoUrl: userProfile.photoUrl,
+          toName,
+          toAbout,
+          toPhotoUrl,
           updatedAt: serverTimestamp(),
         });
         if (accept) {
-          await setDoc(doc(db, 'users', fbUser.uid, 'contacts', req.fromUid), {
-            contactUid: req.fromUid,
-            displayName: req.fromName,
-            about: req.fromAbout,
-            photoUrl: req.fromPhotoUrl,
-            addedAt: serverTimestamp(),
-          });
+          const contactRef = doc(db, 'users', fbUser.uid, 'contacts', req.fromUid);
+          const existingContact = await getDoc(contactRef);
+          if (existingContact.exists()) {
+            await updateDoc(contactRef, {
+              displayName: fromName,
+              about: fromAbout,
+              photoUrl: fromPhotoUrl,
+            });
+          } else {
+            await setDoc(contactRef, {
+              contactUid: req.fromUid,
+              displayName: fromName,
+              about: fromAbout,
+              photoUrl: fromPhotoUrl,
+              addedAt: serverTimestamp(),
+            });
+          }
         }
+        return {
+          ok: true,
+          message: accept ? `${fromName} added to Contacts.` : `Declined request from ${fromName}.`,
+        };
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `contactRequests/${req.id}`);
+        console.error('Respond contact request failed:', err);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to update contact request.',
+        };
       }
-      return;
     }
 
     setContactRequests((prev) =>
@@ -1073,10 +1145,10 @@ function ChatMeWorkspace() {
       const candidate = DEMO_DIRECTORY_CANDIDATES.find((c) => c.contactUid === req.fromUid);
       const newContact: ContactItem = candidate || {
         contactUid: req.fromUid,
-        displayName: req.fromName,
+        displayName: fromName,
         email: '',
-        about: req.fromAbout,
-        photoUrl: req.fromPhotoUrl,
+        about: fromAbout,
+        photoUrl: fromPhotoUrl,
         online: true,
         lastSeenAt: new Date().toISOString(),
       };
@@ -1084,18 +1156,29 @@ function ChatMeWorkspace() {
         prev.some((c) => c.contactUid === newContact.contactUid) ? prev : [newContact, ...prev],
       );
     }
+    return {
+      ok: true,
+      message: accept ? `${fromName} added to Contacts.` : `Declined request from ${fromName}.`,
+    };
   };
 
-  const handleCancelContactRequest = async (req: ContactRequestItem) => {
+  const handleCancelContactRequest = async (
+    req: ContactRequestItem,
+  ): Promise<{ ok: boolean; message: string }> => {
     if (fbUser) {
       try {
         await deleteDoc(doc(db, 'contactRequests', req.id));
+        return { ok: true, message: `Canceled request to ${req.toName}.` };
       } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `contactRequests/${req.id}`);
+        console.error('Cancel contact request failed:', err);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Unable to cancel contact request.',
+        };
       }
-      return;
     }
     setContactRequests((prev) => prev.filter((r) => r.id !== req.id));
+    return { ok: true, message: `Canceled request to ${req.toName}.` };
   };
 
   const ensureConversationForPeer = useCallback(
@@ -1109,20 +1192,22 @@ function ChatMeWorkspace() {
       const convId = makeDirectConversationId(userProfile.uid, peer.uid);
 
       if (fbUser) {
-        const convRef = doc(db, 'conversations', convId);
-        const snap = await getDoc(convRef);
-        if (!snap.exists()) {
-          const sortedParticipants = [userProfile.uid, peer.uid].sort();
-          await setDoc(convRef, {
-            id: convId,
-            type: 'DIRECT',
-            participantIds: sortedParticipants,
-            lastMessageText: '',
-            lastMessageSenderId: '',
-            createdBy: userProfile.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        if (!conversations.some((c) => c.id === convId)) {
+          const convRef = doc(db, 'conversations', convId);
+          const snap = await getDoc(convRef);
+          if (!snap.exists()) {
+            const sortedParticipants = [userProfile.uid, peer.uid].sort();
+            await setDoc(convRef, {
+              id: convId,
+              type: 'DIRECT',
+              participantIds: sortedParticipants,
+              lastMessageText: '',
+              lastMessageSenderId: '',
+              createdBy: userProfile.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       } else {
         setConversations((prev) => {
@@ -1145,7 +1230,7 @@ function ChatMeWorkspace() {
       }
       return convId;
     },
-    [userProfile, fbUser],
+    [userProfile, fbUser, conversations],
   );
 
   const handleStartChatWithContact = async (contact: ContactItem) => {
@@ -1164,7 +1249,13 @@ function ChatMeWorkspace() {
     nextDiscoverable: boolean,
   ) => {
     if (!userProfile) return;
-    const nextProfile: UserProfile = { ...userProfile, ...updates };
+    const nextProfile: UserProfile = {
+      ...userProfile,
+      ...updates,
+      displayName: (updates.displayName ?? userProfile.displayName).trim().slice(0, 80) || 'ChatMe User',
+      about: (updates.about ?? userProfile.about).slice(0, 160),
+      photoUrl: (updates.photoUrl ?? userProfile.photoUrl).slice(0, 1024),
+    };
     setUserProfile(nextProfile);
     setDiscoverable(nextDiscoverable);
 
@@ -1177,18 +1268,45 @@ function ChatMeWorkspace() {
           privacyReadReceipts: nextProfile.privacyReadReceipts,
           updatedAt: serverTimestamp(),
         });
-        await updateDoc(doc(db, 'directory', fbUser.uid), {
-          displayName: nextProfile.displayName,
-          about: nextProfile.about,
-          discoverable: nextDiscoverable,
-          updatedAt: serverTimestamp(),
-        });
+
+        const dirRef = doc(db, 'directory', fbUser.uid);
+        const dirSnap = await getDoc(dirRef);
+        if (dirSnap.exists()) {
+          await updateDoc(dirRef, {
+            displayName: nextProfile.displayName,
+            about: nextProfile.about,
+            discoverable: nextDiscoverable,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(dirRef, {
+            uid: fbUser.uid,
+            displayName: nextProfile.displayName,
+            about: nextProfile.about,
+            photoUrl: nextProfile.photoUrl,
+            discoverable: nextDiscoverable,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
         const emailHash = await hashEmailForIndex(nextProfile.email);
-        await updateDoc(doc(db, 'emailIndex', emailHash), {
-          displayName: nextProfile.displayName,
-          about: nextProfile.about,
-          updatedAt: serverTimestamp(),
-        });
+        const idxRef = doc(db, 'emailIndex', emailHash);
+        const idxSnap = await getDoc(idxRef);
+        if (idxSnap.exists()) {
+          await updateDoc(idxRef, {
+            displayName: nextProfile.displayName,
+            about: nextProfile.about,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(idxRef, {
+            uid: fbUser.uid,
+            displayName: nextProfile.displayName,
+            about: nextProfile.about,
+            photoUrl: nextProfile.photoUrl,
+            updatedAt: serverTimestamp(),
+          });
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${fbUser.uid}`);
       }

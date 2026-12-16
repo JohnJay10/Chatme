@@ -24,6 +24,12 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isDeterministicPairId(pairId) {
+      return isValidId(pairId)
+        && pairId.split('__').size() == 2
+        && request.auth.uid in pairId.split('__');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -207,7 +213,8 @@ service cloud.firestore {
     }
 
     function isConversationMember(conversationId) {
-      return request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
+      return exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
     }
 
     // --- Collection Rules ---
@@ -267,7 +274,7 @@ service cloud.firestore {
     match /directory/{userId} {
       allow get: if isVerifiedUser()
         && isValidId(userId)
-        && (existing().discoverable == true || isOwner(userId));
+        && (isOwner(userId) || (resource != null && existing().discoverable == true));
       allow list: if isVerifiedUser() && existing().discoverable == true;
       allow create: if isOwner(userId)
         && isValidId(userId)
@@ -284,7 +291,10 @@ service cloud.firestore {
     match /contactRequests/{requestId} {
       allow get: if isVerifiedUser()
         && isValidId(requestId)
-        && request.auth.uid in existing().participantIds;
+        && (
+          (resource == null && isDeterministicPairId(requestId))
+          || (resource != null && request.auth.uid in existing().participantIds)
+        );
       allow list: if isVerifiedUser()
         && request.auth.uid in existing().participantIds;
       allow create: if isVerifiedUser()
@@ -360,7 +370,10 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isVerifiedUser()
         && isValidId(conversationId)
-        && request.auth.uid in existing().participantIds;
+        && (
+          (resource == null && isDeterministicPairId(conversationId))
+          || (resource != null && request.auth.uid in existing().participantIds)
+        );
       allow list: if isVerifiedUser()
         && request.auth.uid in existing().participantIds;
       allow create: if isVerifiedUser()

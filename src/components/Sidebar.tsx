@@ -48,9 +48,12 @@ interface SidebarProps {
   onSelectConversation: (convId: string, jumpToMessageId?: string) => void;
   onStartChatWithContact: (contact: ContactItem) => void;
   onSyncContactEmail: (email: string) => Promise<{ ok: boolean; message: string }>;
-  onSendContactRequest: (target: DirectoryUser) => Promise<void>;
-  onRespondContactRequest: (request: ContactRequestItem, accept: boolean) => Promise<void>;
-  onCancelContactRequest: (request: ContactRequestItem) => Promise<void>;
+  onSendContactRequest: (target: DirectoryUser) => Promise<{ ok: boolean; message: string }>;
+  onRespondContactRequest: (
+    request: ContactRequestItem,
+    accept: boolean,
+  ) => Promise<{ ok: boolean; message: string }>;
+  onCancelContactRequest: (request: ContactRequestItem) => Promise<{ ok: boolean; message: string }>;
   onSaveProfile: (updates: Partial<UserProfile>, discoverable: boolean) => Promise<void>;
   isOfflineSimulated: boolean;
   onToggleOffline: () => void;
@@ -92,6 +95,7 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState('');
   const [syncEmail, setSyncEmail] = useState('');
   const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [requestFeedback, setRequestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
 
@@ -443,6 +447,27 @@ export function Sidebar({
 
         {activeTab === 'contacts' && (
           <div className="p-4 space-y-5">
+            {requestFeedback && (
+              <div
+                role="status"
+                className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 border ${
+                  requestFeedback.ok
+                    ? 'bg-[#EBF2FC] border-[#0E4DA4]/20 text-[#0E4DA4] font-medium'
+                    : 'bg-red-50 border-red-200 text-red-700 font-medium'
+                }`}
+              >
+                <span>{requestFeedback.text}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss request status"
+                  onClick={() => setRequestFeedback(null)}
+                  className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Incoming Requests */}
             {incomingPendingRequests.length > 0 && (
               <section aria-label="Contact requests" className="space-y-2.5">
@@ -473,8 +498,10 @@ export function Sidebar({
                           aria-label={`Add ${req.fromName}`}
                           onClick={async () => {
                             setBusyUid(req.fromUid);
+                            setRequestFeedback(null);
                             try {
-                              await onRespondContactRequest(req, true);
+                              const res = await onRespondContactRequest(req, true);
+                              setRequestFeedback({ ok: res.ok, text: res.message });
                             } finally {
                               setBusyUid(null);
                             }
@@ -490,8 +517,10 @@ export function Sidebar({
                           aria-label={`Decline ${req.fromName}`}
                           onClick={async () => {
                             setBusyUid(req.fromUid);
+                            setRequestFeedback(null);
                             try {
-                              await onRespondContactRequest(req, false);
+                              const res = await onRespondContactRequest(req, false);
+                              setRequestFeedback({ ok: res.ok, text: res.message });
                             } finally {
                               setBusyUid(null);
                             }
@@ -616,17 +645,37 @@ export function Sidebar({
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
+                              disabled={busyUid === dirUser.uid}
                               aria-label={`Add ${dirUser.displayName}`}
-                              onClick={() => void onRespondContactRequest(existingReq, true)}
-                              className="min-h-[36px] px-2.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                              onClick={async () => {
+                                setBusyUid(dirUser.uid);
+                                setRequestFeedback(null);
+                                try {
+                                  const res = await onRespondContactRequest(existingReq, true);
+                                  setRequestFeedback({ ok: res.ok, text: res.message });
+                                } finally {
+                                  setBusyUid(null);
+                                }
+                              }}
+                              className="min-h-[36px] px-2.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer disabled:opacity-50"
                             >
                               Add
                             </button>
                             <button
                               type="button"
+                              disabled={busyUid === dirUser.uid}
                               aria-label={`Decline ${dirUser.displayName}`}
-                              onClick={() => void onRespondContactRequest(existingReq, false)}
-                              className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                              onClick={async () => {
+                                setBusyUid(dirUser.uid);
+                                setRequestFeedback(null);
+                                try {
+                                  const res = await onRespondContactRequest(existingReq, false);
+                                  setRequestFeedback({ ok: res.ok, text: res.message });
+                                } finally {
+                                  setBusyUid(null);
+                                }
+                              }}
+                              className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                             >
                               Decline
                             </button>
@@ -636,9 +685,19 @@ export function Sidebar({
                         {rel === 'outgoing_pending' && existingReq && (
                           <button
                             type="button"
+                            disabled={busyUid === dirUser.uid}
                             aria-label={`Cancel request to ${dirUser.displayName}`}
-                            onClick={() => void onCancelContactRequest(existingReq)}
-                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                            onClick={async () => {
+                              setBusyUid(dirUser.uid);
+                              setRequestFeedback(null);
+                              try {
+                                const res = await onCancelContactRequest(existingReq);
+                                setRequestFeedback({ ok: res.ok, text: res.message });
+                              } finally {
+                                setBusyUid(null);
+                              }
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
                           >
                             <Clock className="w-3.5 h-3.5" />
                             Requested
@@ -652,8 +711,10 @@ export function Sidebar({
                             aria-label={`Send request to ${dirUser.displayName}`}
                             onClick={async () => {
                               setBusyUid(dirUser.uid);
+                              setRequestFeedback(null);
                               try {
-                                await onSendContactRequest(dirUser);
+                                const res = await onSendContactRequest(dirUser);
+                                setRequestFeedback({ ok: res.ok, text: res.message });
                               } finally {
                                 setBusyUid(null);
                               }
@@ -661,7 +722,11 @@ export function Sidebar({
                             className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
-                            {rel === 'declined' ? 'Send Again' : 'Request'}
+                            {busyUid === dirUser.uid
+                              ? 'Sending...'
+                              : rel === 'declined'
+                                ? 'Send Again'
+                                : 'Request'}
                           </button>
                         )}
                       </div>
