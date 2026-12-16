@@ -1,4 +1,6 @@
 export type MessageStatus = 'PENDING' | 'SENT' | 'DELIVERED' | 'READ';
+export type MessageType = 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT' | 'VOICE';
+export type ContactRequestStatus = 'PENDING' | 'ACCEPTED' | 'DECLINED';
 
 export interface UserProfile {
   uid: string;
@@ -8,6 +10,31 @@ export interface UserProfile {
   photoUrl: string;
   privacyLastSeen: 'everyone' | 'contacts' | 'nobody';
   privacyReadReceipts: boolean;
+}
+
+export interface DirectoryUser {
+  uid: string;
+  displayName: string;
+  about: string;
+  photoUrl: string;
+  discoverable: boolean;
+  updatedAt: string;
+}
+
+export interface ContactRequestItem {
+  id: string;
+  participantIds: string[];
+  fromUid: string;
+  toUid: string;
+  fromName: string;
+  fromAbout: string;
+  fromPhotoUrl: string;
+  toName: string;
+  toAbout: string;
+  toPhotoUrl: string;
+  status: ContactRequestStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ContactItem {
@@ -20,14 +47,35 @@ export interface ContactItem {
   lastSeenAt: string | null;
 }
 
+export interface ReplySnapshot {
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  type: MessageType;
+  snippet: string;
+}
+
 export interface ChatMessage {
   id: string;
   clientMsgId: string;
   conversationId: string;
   senderId: string;
   senderDeviceId: string;
-  type: 'TEXT';
+  type: MessageType;
   body: string;
+  attachmentId?: string;
+  mediaName?: string;
+  mediaMime?: string;
+  mediaSize?: number;
+  mediaOriginalSize?: number;
+  mediaDurationSec?: number;
+  mediaDataUrl?: string;
+  replyTo?: ReplySnapshot;
+  forwarded?: boolean;
+  reactions?: Record<string, string>;
+  editedAt?: string;
+  deletedFor?: string[];
+  deletedForEveryone?: boolean;
   encryptionVersion: 0;
   status: MessageStatus;
   createdAt: string;
@@ -51,7 +99,17 @@ export interface OutboxQueueItem {
   clientMsgId: string;
   conversationId: string;
   recipientUid: string;
+  type: MessageType;
   body: string;
+  attachmentId?: string;
+  mediaName?: string;
+  mediaMime?: string;
+  mediaSize?: number;
+  mediaOriginalSize?: number;
+  mediaDurationSec?: number;
+  mediaDataUrl?: string;
+  replyTo?: ReplySnapshot;
+  forwarded?: boolean;
   createdAt: string;
   attempts: number;
   nextRetryAt: number;
@@ -111,6 +169,7 @@ export function upsertChatMessage(list: ChatMessage[], incoming: ChatMessage): C
   const merged: ChatMessage = {
     ...existing,
     ...incoming,
+    mediaDataUrl: incoming.mediaDataUrl ?? existing.mediaDataUrl,
     status: mergeMessageStatus(existing.status, incoming.status),
   };
   const copy = [...list];
@@ -156,4 +215,119 @@ export function getInitials(name: string): string {
   if (parts.length === 0) return 'CM';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatDurationSec(seconds?: number): string {
+  const total = Math.max(0, Math.round(seconds || 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export function formatMessagePreview(msg: Pick<ChatMessage, 'type' | 'body' | 'mediaName' | 'mediaDurationSec' | 'deletedForEveryone'>): string {
+  if (msg.deletedForEveryone) return 'This message was deleted';
+  switch (msg.type) {
+    case 'IMAGE':
+      return msg.body ? `Photo: ${msg.body}` : 'Photo';
+    case 'VIDEO':
+      return msg.body ? `Video: ${msg.body}` : 'Video clip';
+    case 'VOICE':
+      return `Voice note (${formatDurationSec(msg.mediaDurationSec)})`;
+    case 'DOCUMENT':
+      return msg.mediaName ? `Document: ${msg.mediaName}` : 'Document';
+    default:
+      return msg.body;
+  }
+}
+
+export function makeReplySnapshot(msg: ChatMessage, senderName: string): ReplySnapshot {
+  const snippet = formatMessagePreview(msg).slice(0, 140);
+  return {
+    messageId: msg.id,
+    senderId: msg.senderId,
+    senderName: senderName.slice(0, 80) || 'Contact',
+    type: msg.type,
+    snippet,
+  };
+}
+
+export function toggleReactionMap(
+  current: Record<string, string> | undefined,
+  uid: string,
+  emoji: string,
+): Record<string, string> {
+  const next: Record<string, string> = { ...(current || {}) };
+  if (next[uid] === emoji) {
+    delete next[uid];
+  } else {
+    next[uid] = emoji;
+  }
+  return next;
+}
+
+export function isMessageVisibleToUser(msg: ChatMessage, uid: string): boolean {
+  return !msg.deletedFor || !msg.deletedFor.includes(uid);
+}
+
+export function searchMessages(messages: ChatMessage[], queryText: string, uid: string): string[] {
+  const q = queryText.trim().toLowerCase();
+  if (!q) return [];
+  return messages
+    .filter((m) => isMessageVisibleToUser(m, uid) && !m.deletedForEveryone)
+    .filter(
+      (m) =>
+        m.body.toLowerCase().includes(q) ||
+        (m.mediaName && m.mediaName.toLowerCase().includes(q)) ||
+        (m.replyTo?.snippet && m.replyTo.snippet.toLowerCase().includes(q)),
+    )
+    .map((m) => m.id);
+}
+
+export function validateSafeMediaUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('data:audio/') ||
+    trimmed.startsWith('data:video/') ||
+    trimmed.startsWith('data:application/') ||
+    trimmed.startsWith('data:text/') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+export type DirectoryRelationship =
+  | 'self'
+  | 'contact'
+  | 'incoming_pending'
+  | 'outgoing_pending'
+  | 'declined'
+  | 'none';
+
+export function getContactRelationship(
+  targetUid: string,
+  currentUid: string,
+  contacts: ContactItem[],
+  requests: ContactRequestItem[],
+): DirectoryRelationship {
+  if (targetUid === currentUid) return 'self';
+  if (contacts.some((c) => c.contactUid === targetUid)) return 'contact';
+  const req = requests.find(
+    (r) => r.participantIds.includes(targetUid) && r.participantIds.includes(currentUid),
+  );
+  if (!req) return 'none';
+  if (req.status === 'ACCEPTED') return 'contact';
+  if (req.status === 'DECLINED') return 'declined';
+  return req.toUid === currentUid ? 'incoming_pending' : 'outgoing_pending';
 }

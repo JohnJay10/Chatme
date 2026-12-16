@@ -1,24 +1,34 @@
 import { useState, type FormEvent } from 'react';
 import {
   Bell,
+  Check,
+  Clock,
   LogOut,
   MessageSquare,
   Search,
   Smartphone,
   User,
+  UserCheck,
   UserPlus,
   Users,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { ChatMeLogo } from './ChatMeLogo';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
+  formatMessagePreview,
   formatPresenceText,
   formatTimeShort,
+  getContactRelationship,
+  isMessageVisibleToUser,
+  type ChatMessage,
   type ContactItem,
+  type ContactRequestItem,
   type ConversationSummary,
+  type DirectoryUser,
   type UserProfile,
 } from '../lib/chatLogic';
 
@@ -26,15 +36,22 @@ export type SidebarTab = 'chats' | 'contacts' | 'profile';
 
 interface SidebarProps {
   user: UserProfile;
+  discoverable: boolean;
   activeTab: SidebarTab;
   onChangeTab: (tab: SidebarTab) => void;
   conversations: ConversationSummary[];
+  messagesByConv: Record<string, ChatMessage[]>;
   contacts: ContactItem[];
+  directoryUsers: DirectoryUser[];
+  contactRequests: ContactRequestItem[];
   activeConversationId: string | null;
-  onSelectConversation: (convId: string) => void;
+  onSelectConversation: (convId: string, jumpToMessageId?: string) => void;
   onStartChatWithContact: (contact: ContactItem) => void;
   onSyncContactEmail: (email: string) => Promise<{ ok: boolean; message: string }>;
-  onSaveProfile: (updates: Partial<UserProfile>) => Promise<void>;
+  onSendContactRequest: (target: DirectoryUser) => Promise<void>;
+  onRespondContactRequest: (request: ContactRequestItem, accept: boolean) => Promise<void>;
+  onCancelContactRequest: (request: ContactRequestItem) => Promise<void>;
+  onSaveProfile: (updates: Partial<UserProfile>, discoverable: boolean) => Promise<void>;
   isOfflineSimulated: boolean;
   onToggleOffline: () => void;
   outboxCount: number;
@@ -47,14 +64,21 @@ interface SidebarProps {
 
 export function Sidebar({
   user,
+  discoverable: initialDiscoverable,
   activeTab,
   onChangeTab,
   conversations,
+  messagesByConv,
   contacts,
+  directoryUsers,
+  contactRequests,
   activeConversationId,
   onSelectConversation,
   onStartChatWithContact,
   onSyncContactEmail,
+  onSendContactRequest,
+  onRespondContactRequest,
+  onCancelContactRequest,
   onSaveProfile,
   isOfflineSimulated,
   onToggleOffline,
@@ -69,15 +93,21 @@ export function Sidebar({
   const [syncEmail, setSyncEmail] = useState('');
   const [syncFeedback, setSyncFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(user.displayName);
   const [about, setAbout] = useState(user.about);
   const [privacyLastSeen, setPrivacyLastSeen] = useState(user.privacyLastSeen);
   const [privacyReadReceipts, setPrivacyReadReceipts] = useState(user.privacyReadReceipts);
+  const [discoverable, setDiscoverable] = useState(initialDiscoverable);
   const [profileSaved, setProfileSaved] = useState(false);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const q = searchQuery.trim().toLowerCase();
+
+  const incomingPendingRequests = contactRequests.filter(
+    (r) => r.status === 'PENDING' && r.toUid === user.uid,
+  );
 
   const filteredConversations = conversations.filter(
     (c) =>
@@ -87,11 +117,38 @@ export function Sidebar({
       c.lastMessageText.toLowerCase().includes(q),
   );
 
+  // Global message search hits when searching in Chats tab
+  const matchingMessages =
+    q && activeTab === 'chats'
+      ? conversations.flatMap((conv) => {
+          const msgs = messagesByConv[conv.id] || [];
+          return msgs
+            .filter(
+              (m) =>
+                isMessageVisibleToUser(m, user.uid) &&
+                !m.deletedForEveryone &&
+                (m.body.toLowerCase().includes(q) ||
+                  (m.mediaName && m.mediaName.toLowerCase().includes(q))),
+            )
+            .map((m) => ({ conv, msg: m }));
+        })
+      : [];
+
   const filteredContacts = contacts.filter(
     (c) =>
       !q ||
       c.displayName.toLowerCase().includes(q) ||
-      c.email.toLowerCase().includes(q),
+      c.email.toLowerCase().includes(q) ||
+      c.about.toLowerCase().includes(q),
+  );
+
+  const filteredDirectory = directoryUsers.filter(
+    (d) =>
+      d.uid !== user.uid &&
+      d.discoverable &&
+      (!q ||
+        d.displayName.toLowerCase().includes(q) ||
+        d.about.toLowerCase().includes(q)),
   );
 
   const contactByUid = new Map(contacts.map((c) => [c.contactUid, c]));
@@ -112,16 +169,24 @@ export function Sidebar({
     if (!displayName.trim()) return;
     setIsSavingProfile(true);
     setProfileSaved(false);
-    await onSaveProfile({
-      displayName: displayName.trim(),
-      about: about.trim(),
-      privacyLastSeen,
-      privacyReadReceipts,
-    });
+    await onSaveProfile(
+      {
+        displayName: displayName.trim(),
+        about: about.trim(),
+        privacyLastSeen,
+        privacyReadReceipts,
+      },
+      discoverable,
+    );
     setIsSavingProfile(false);
     setProfileSaved(true);
     setTimeout(() => setProfileSaved(false), 2500);
   };
+
+  const findRequestWithUser = (otherUid: string) =>
+    contactRequests.find(
+      (r) => r.participantIds.includes(otherUid) && r.participantIds.includes(user.uid),
+    );
 
   return (
     <aside
@@ -139,7 +204,11 @@ export function Sidebar({
             type="button"
             onClick={onToggleOffline}
             aria-label={isOfflineSimulated ? 'Go back online' : 'Simulate offline mode'}
-            title={isOfflineSimulated ? 'Offline mode active — click to reconnect' : 'Online — click to test offline queue'}
+            title={
+              isOfflineSimulated
+                ? 'Offline mode active — click to reconnect'
+                : 'Online — click to test offline queue'
+            }
             className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               isOfflineSimulated
                 ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
@@ -198,13 +267,17 @@ export function Sidebar({
       {activeTab !== 'profile' && (
         <div className="px-4 pt-3 pb-2">
           <label className="relative block">
-            <span className="sr-only">Search chats or contacts</span>
+            <span className="sr-only">Search chats, messages, or registered users</span>
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={activeTab === 'chats' ? 'Search chats...' : 'Search Gmail contacts...'}
+              placeholder={
+                activeTab === 'chats'
+                  ? 'Search chats and messages...'
+                  : 'Search contacts or registered users...'
+              }
               className="w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
             />
           </label>
@@ -244,7 +317,11 @@ export function Sidebar({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            Contacts
+            <span>
+              {incomingPendingRequests.length > 0
+                ? `Contacts (${incomingPendingRequests.length})`
+                : 'Contacts'}
+            </span>
           </button>
           <button
             type="button"
@@ -266,68 +343,335 @@ export function Sidebar({
       {/* Tab Body */}
       <div className="flex-1 overflow-y-auto">
         {activeTab === 'chats' && (
-          <div className="divide-y divide-slate-100">
-            {filteredConversations.length === 0 ? (
-              <div className="px-6 py-12 text-center">
-                <p className="text-sm font-semibold text-slate-700 mb-1">No conversations yet</p>
-                <p className="text-xs text-slate-500 mb-4">
-                  Open Contacts to find a Gmail friend and start chatting.
+          <div>
+            <div className="divide-y divide-slate-100">
+              {filteredConversations.length === 0 && matchingMessages.length === 0 ? (
+                <div className="px-6 py-12 text-center">
+                  <p className="text-sm font-semibold text-slate-700 mb-1">
+                    {q ? 'No matching chats or messages' : 'No conversations yet'}
+                  </p>
+                  <p className="text-xs text-slate-500 mb-4">
+                    {q
+                      ? 'Try another keyword or clear your search.'
+                      : 'Open Contacts to discover registered ChatMe users and send a request.'}
+                  </p>
+                  {!q && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeTab('contacts')}
+                      className="px-4 py-2 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] transition-colors cursor-pointer"
+                    >
+                      Discover Users
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredConversations.map((conv) => {
+                  const peer = contactByUid.get(conv.peerUid);
+                  const isActive = conv.id === activeConversationId;
+                  return (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => onSelectConversation(conv.id)}
+                      className={`w-full px-4 py-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[68px] ${
+                        isActive ? 'bg-[#EBF2FC]' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <Avatar
+                        name={conv.peerName}
+                        photoUrl={conv.peerPhotoUrl}
+                        online={peer?.online}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-sm font-semibold text-slate-900 truncate">
+                            {conv.peerName}
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                            {formatTimeShort(conv.lastMessageAt)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 mt-0.5">
+                          <p className="text-xs text-slate-600 truncate">
+                            {conv.lastMessageText || 'Start a conversation'}
+                          </p>
+                          {conv.unreadCount > 0 && (
+                            <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#0E4DA4] text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0">
+                              {conv.unreadCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {matchingMessages.length > 0 && (
+              <div className="border-t border-slate-200 mt-2">
+                <p className="px-4 py-2 text-xs font-semibold text-slate-500 bg-[#F8FAFC]">
+                  Messages ({matchingMessages.length})
                 </p>
-                <button
-                  type="button"
-                  onClick={() => onChangeTab('contacts')}
-                  className="px-4 py-2 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] transition-colors cursor-pointer"
-                >
-                  Browse Contacts
-                </button>
-              </div>
-            ) : (
-              filteredConversations.map((conv) => {
-                const peer = contactByUid.get(conv.peerUid);
-                const isActive = conv.id === activeConversationId;
-                return (
-                  <button
-                    key={conv.id}
-                    type="button"
-                    onClick={() => onSelectConversation(conv.id)}
-                    className={`w-full px-4 py-3.5 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[68px] ${
-                      isActive ? 'bg-[#EBF2FC]' : 'hover:bg-slate-50'
-                    }`}
-                  >
-                    <Avatar
-                      name={conv.peerName}
-                      photoUrl={conv.peerPhotoUrl}
-                      online={peer?.online}
-                    />
-                    <div className="flex-1 min-w-0">
+                <div className="divide-y divide-slate-100">
+                  {matchingMessages.slice(0, 20).map(({ conv, msg }) => (
+                    <button
+                      key={msg.id}
+                      type="button"
+                      onClick={() => onSelectConversation(conv.id, msg.id)}
+                      className="w-full px-4 py-3 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+                    >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-semibold text-slate-900 truncate">
+                        <span className="text-xs font-semibold text-[#0E4DA4] truncate">
                           {conv.peerName}
                         </span>
-                        <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
-                          {formatTimeShort(conv.lastMessageAt)}
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {formatTimeShort(msg.createdAt)}
                         </span>
                       </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5">
-                        <p className="text-xs text-slate-600 truncate">
-                          {conv.lastMessageText || 'Start a conversation'}
-                        </p>
-                        {conv.unreadCount > 0 && (
-                          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#0E4DA4] text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0">
-                            {conv.unreadCount}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
+                      <p className="text-xs text-slate-700 truncate mt-0.5">
+                        {formatMessagePreview(msg)}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         )}
 
         {activeTab === 'contacts' && (
-          <div className="p-4 space-y-4">
+          <div className="p-4 space-y-5">
+            {/* Incoming Requests */}
+            {incomingPendingRequests.length > 0 && (
+              <section aria-label="Contact requests" className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-800">
+                    Contact Requests ({incomingPendingRequests.length})
+                  </h3>
+                </div>
+                <div className="space-y-2">
+                  {incomingPendingRequests.map((req) => (
+                    <div
+                      key={req.id}
+                      className="rounded-2xl border border-[#0E4DA4]/20 bg-[#F5F8FC] p-3 flex items-center gap-3"
+                    >
+                      <Avatar name={req.fromName} photoUrl={req.fromPhotoUrl} size="sm" />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-display text-sm font-semibold text-slate-900 truncate">
+                          {req.fromName}
+                        </p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {req.fromAbout || 'Wants to connect on ChatMe'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busyUid === req.fromUid}
+                          aria-label={`Add ${req.fromName}`}
+                          onClick={async () => {
+                            setBusyUid(req.fromUid);
+                            try {
+                              await onRespondContactRequest(req, true);
+                            } finally {
+                              setBusyUid(null);
+                            }
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Add
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyUid === req.fromUid}
+                          aria-label={`Decline ${req.fromName}`}
+                          onClick={async () => {
+                            setBusyUid(req.fromUid);
+                            try {
+                              await onRespondContactRequest(req, false);
+                            } finally {
+                              setBusyUid(null);
+                            }
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Saved Contacts */}
+            <section aria-label="Saved contacts" className="space-y-2">
+              <h3 className="text-xs font-bold text-slate-800">
+                My Contacts ({filteredContacts.length})
+              </h3>
+              {filteredContacts.length === 0 ? (
+                <p className="text-xs text-slate-500 py-2">
+                  No contacts yet. Add someone from Registered Users below.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredContacts.map((contact) => (
+                    <button
+                      key={contact.contactUid}
+                      type="button"
+                      onClick={() => onStartChatWithContact(contact)}
+                      className="w-full py-3 px-2 flex items-center gap-3 text-left hover:bg-slate-50 rounded-xl transition-colors cursor-pointer min-h-[60px]"
+                    >
+                      <Avatar
+                        name={contact.displayName}
+                        photoUrl={contact.photoUrl}
+                        online={contact.online}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <p className="font-display text-sm font-semibold text-slate-900 truncate">
+                          {contact.displayName}
+                        </p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {contact.about || contact.email || 'ChatMe Contact'}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-medium text-[#0E4DA4] shrink-0">
+                        {formatPresenceText(contact.online, contact.lastSeenAt)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Registered Users Directory */}
+            <section aria-label="Registered users" className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800">
+                  Registered Users ({filteredDirectory.length})
+                </h3>
+                <span className="text-[11px] text-slate-500">Send request to connect</span>
+              </div>
+
+              {filteredDirectory.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3">
+                  No other registered users match your filter yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredDirectory.map((dirUser) => {
+                    const rel = getContactRelationship(
+                      dirUser.uid,
+                      user.uid,
+                      contacts,
+                      contactRequests,
+                    );
+                    const existingReq = findRequestWithUser(dirUser.uid);
+                    const contactObj = contactByUid.get(dirUser.uid);
+
+                    return (
+                      <div
+                        key={dirUser.uid}
+                        className="py-3 px-1 flex items-center gap-3 min-h-[60px]"
+                      >
+                        <Avatar name={dirUser.displayName} photoUrl={dirUser.photoUrl} size="sm" />
+                        <div className="flex-1 min-w-0">
+                          <p className="font-display text-sm font-semibold text-slate-900 truncate">
+                            {dirUser.displayName}
+                          </p>
+                          <p className="text-xs text-slate-500 truncate">
+                            {dirUser.about || 'Registered on ChatMe'}
+                          </p>
+                        </div>
+
+                        {rel === 'contact' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onStartChatWithContact(
+                                contactObj || {
+                                  contactUid: dirUser.uid,
+                                  displayName: dirUser.displayName,
+                                  email: '',
+                                  about: dirUser.about,
+                                  photoUrl: dirUser.photoUrl,
+                                  online: false,
+                                  lastSeenAt: null,
+                                },
+                              )
+                            }
+                            aria-label={`Message ${dirUser.displayName}`}
+                            className="min-h-[36px] px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            Chat
+                          </button>
+                        )}
+
+                        {rel === 'incoming_pending' && existingReq && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Add ${dirUser.displayName}`}
+                              onClick={() => void onRespondContactRequest(existingReq, true)}
+                              className="min-h-[36px] px-2.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                            >
+                              Add
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Decline ${dirUser.displayName}`}
+                              onClick={() => void onRespondContactRequest(existingReq, false)}
+                              className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-100 cursor-pointer"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        )}
+
+                        {rel === 'outgoing_pending' && existingReq && (
+                          <button
+                            type="button"
+                            aria-label={`Cancel request to ${dirUser.displayName}`}
+                            onClick={() => void onCancelContactRequest(existingReq)}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            Requested
+                          </button>
+                        )}
+
+                        {(rel === 'none' || rel === 'declined') && (
+                          <button
+                            type="button"
+                            disabled={busyUid === dirUser.uid}
+                            aria-label={`Send request to ${dirUser.displayName}`}
+                            onClick={async () => {
+                              setBusyUid(dirUser.uid);
+                              try {
+                                await onSendContactRequest(dirUser);
+                              } finally {
+                                setBusyUid(null);
+                              }
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            {rel === 'declined' ? 'Send Again' : 'Request'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Sync by Gmail */}
             <form
               onSubmit={handleSyncSubmit}
               className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2.5"
@@ -336,7 +680,7 @@ export function Sidebar({
                 htmlFor="sync-gmail-input"
                 className="block text-xs font-semibold text-slate-800"
               >
-                Sync contact by Gmail address
+                Or add directly by Gmail address
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -366,34 +710,6 @@ export function Sidebar({
                 </p>
               )}
             </form>
-
-            <div className="divide-y divide-slate-100">
-              {filteredContacts.map((contact) => (
-                <button
-                  key={contact.contactUid}
-                  type="button"
-                  onClick={() => onStartChatWithContact(contact)}
-                  className="w-full py-3 px-2 flex items-center gap-3 text-left hover:bg-slate-50 rounded-xl transition-colors cursor-pointer min-h-[60px]"
-                >
-                  <Avatar
-                    name={contact.displayName}
-                    photoUrl={contact.photoUrl}
-                    online={contact.online}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <p className="font-display text-sm font-semibold text-slate-900 truncate">
-                      {contact.displayName}
-                    </p>
-                    <p className="text-xs text-slate-500 truncate">
-                      {contact.about || contact.email}
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-medium text-[#0E4DA4] shrink-0">
-                    {formatPresenceText(contact.online, contact.lastSeenAt)}
-                  </span>
-                </button>
-              ))}
-            </div>
           </div>
         )}
 
@@ -407,7 +723,7 @@ export function Sidebar({
                 </p>
                 <p className="text-xs text-slate-500 truncate">{user.email}</p>
                 <p className="text-[11px] text-[#0E4DA4] mt-0.5">
-                  {isDemoMode ? 'Demo Workspace' : 'Verified Google Account'}
+                  {isDemoMode ? 'Preview Workspace' : 'Verified Google Account'}
                 </p>
               </div>
             </div>
@@ -459,7 +775,30 @@ export function Sidebar({
               </select>
             </div>
 
-            <div className="flex items-center justify-between gap-3 py-2">
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div>
+                <p className="text-sm font-medium text-slate-800">Discoverable in Registered Users</p>
+                <p className="text-xs text-slate-500">Allow others to find you and send requests</p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={discoverable}
+                aria-label="Toggle directory discoverability"
+                onClick={() => setDiscoverable((v) => !v)}
+                className={`w-12 h-7 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                  discoverable ? 'bg-[#0E4DA4]' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`block w-6 h-6 rounded-full bg-white transition-transform ${
+                    discoverable ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-1">
               <div>
                 <p className="text-sm font-medium text-slate-800">Read Receipts</p>
                 <p className="text-xs text-slate-500">Show BiroBlue double ticks when read</p>
@@ -470,7 +809,7 @@ export function Sidebar({
                 aria-checked={privacyReadReceipts}
                 aria-label="Toggle read receipts"
                 onClick={() => setPrivacyReadReceipts((v) => !v)}
-                className={`w-12 h-7 rounded-full transition-colors p-0.5 cursor-pointer ${
+                className={`w-12 h-7 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
                   privacyReadReceipts ? 'bg-[#0E4DA4]' : 'bg-slate-300'
                 }`}
               >

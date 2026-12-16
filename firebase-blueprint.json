@@ -17,6 +17,41 @@
       },
       "required": ["uid", "email", "displayName", "privacyLastSeen", "privacyReadReceipts", "createdAt", "updatedAt"]
     },
+    "DirectoryProfile": {
+      "title": "DirectoryProfile",
+      "description": "Non-PII public profile visible to verified ChatMe users for sending contact requests.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "about": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "discoverable": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "discoverable", "updatedAt"]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "1-to-1 friend/contact request between two registered ChatMe users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromAbout": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "fromPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toAbout": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "toPhotoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantIds", "fromUid", "toUid", "fromName", "toName", "status", "createdAt", "updatedAt"]
+    },
     "EmailIndex": {
       "title": "EmailIndex",
       "description": "Salted SHA-256 email lookup entry without exposing raw email PII.",
@@ -32,17 +67,17 @@
     },
     "UserContact": {
       "title": "UserContact",
-      "description": "Saved Gmail contact inside a user's private contact list.",
+      "description": "Saved contact inside a user's private contact list.",
       "type": "object",
       "properties": {
         "contactUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 254 },
         "about": { "type": "string", "minLength": 0, "maxLength": 160 },
         "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
         "addedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["contactUid", "displayName", "email", "addedAt"]
+      "required": ["contactUid", "displayName", "addedAt"]
     },
     "UserDevice": {
       "title": "UserDevice",
@@ -90,7 +125,7 @@
     },
     "Message": {
       "title": "Message",
-      "description": "One-to-one chat message with delivery/read status and E2EE version metadata.",
+      "description": "One-to-one chat message supporting rich media metadata, replies, forwarding, reactions, edits, and deletions.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -98,8 +133,20 @@
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderDeviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["TEXT"] },
-        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "type": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "DOCUMENT", "VOICE"] },
+        "body": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "attachmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mediaName": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "mediaMime": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "mediaSize": { "type": "number" },
+        "mediaOriginalSize": { "type": "number" },
+        "mediaDurationSec": { "type": "number" },
+        "replyTo": { "type": "object" },
+        "forwarded": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "deletedFor": { "type": "array" },
+        "deletedForEveryone": { "type": "boolean" },
         "encryptionVersion": { "type": "number" },
         "status": { "type": "string", "enum": ["SENT", "DELIVERED", "READ"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -107,6 +154,22 @@
         "readAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "clientMsgId", "conversationId", "senderId", "senderDeviceId", "type", "body", "encryptionVersion", "status", "createdAt"]
+    },
+    "MessageAttachment": {
+      "title": "MessageAttachment",
+      "description": "Write-once compressed media payload (image, voice note, video, or document) separated from message state updates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "dataUrl": { "type": "string", "minLength": 1, "maxLength": 750000 },
+        "byteSize": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "senderId", "mimeType", "fileName", "dataUrl", "byteSize", "createdAt"]
     },
     "TypingIndicator": {
       "title": "TypingIndicator",
@@ -124,6 +187,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserPrivate" },
       "description": "Owner-only user profile and privacy preferences."
+    },
+    "/directory/{userId}": {
+      "schema": { "$ref": "#/entities/DirectoryProfile" },
+      "description": "Discoverable non-PII profiles of registered ChatMe users."
+    },
+    "/contactRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ContactRequest" },
+      "description": "Pending, accepted, or declined contact requests restricted to the 2 participant UIDs."
     },
     "/emailIndex/{emailHash}": {
       "schema": { "$ref": "#/entities/EmailIndex" },
@@ -148,6 +219,10 @@
     "/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
       "description": "Messages belonging to a conversation, gated by parent participant membership."
+    },
+    "/conversations/{conversationId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/MessageAttachment" },
+      "description": "Write-once compressed media blobs gated by parent conversation membership."
     },
     "/conversations/{conversationId}/typing/{userId}": {
       "schema": { "$ref": "#/entities/TypingIndicator" },
