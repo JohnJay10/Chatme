@@ -139,8 +139,17 @@ function mapAuthErrorMessage(err: unknown): string {
         ? `Domain "${host}" is not authorized in Firebase Auth settings. Add it under Authentication → Settings → Authorized domains.`
         : 'This domain is not authorized in Firebase Auth settings.';
     }
-    default:
-      return err instanceof Error ? err.message : 'Google Sign-In failed.';
+    default: {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      const lower = raw.toLowerCase();
+      if (lower.includes('reauth failed')) {
+        return 'Google account session on this device needs re-authentication. Try removing/re-adding your Google account on the phone, or ensure google-services.json includes your debug SHA-1 and rebuild the APK.';
+      }
+      if (lower.includes('10:') || lower.includes('developer_error')) {
+        return 'Android Google Sign-In configuration mismatch (10: DEVELOPER_ERROR). Ensure android/app/google-services.json matches com.chatme.biroblue with your SHA-1 registered in Firebase Console.';
+      }
+      return raw || 'Google Sign-In failed.';
+    }
   }
 }
 
