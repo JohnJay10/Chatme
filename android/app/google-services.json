@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "347676963668",
+    "project_id": "biodata-504611",
+    "storage_bucket": "biodata-504611.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:347676963668:android:7feaa301a7f935546e4ec1",
+        "android_client_info": {
+          "package_name": "com.chatme.biroblue"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "347676963668-htcbs0l57au4j2i31g2fr5sol1h1qj82.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAPPiAgSh0WzOEgnnbD7TyYVBMqyq-A58I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "347676963668-htcbs0l57au4j2i31g2fr5sol1h1qj82.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
