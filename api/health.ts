@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getFirebaseProjectId } from './_firebaseAuth.ts';
+import { getFirebaseProjectId } from './_firebaseAuth';
 
 interface ApiResponse extends ServerResponse {
   status?: (code: number) => ApiResponse;

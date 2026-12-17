@@ -1,0 +1,7 @@
+android/
+.github/
+.aistudio/
+dev-dist/
+*.apk
+*.aab
+coverage/

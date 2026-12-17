@@ -1,1 +1,146 @@
-if(!self.define){let e,s={};const i=(i,n)=>(i=new URL(i+".js",n).href,s[i]||new Promise(s=>{if("document"in self){const e=document.createElement("script");e.src=i,e.onload=s,document.head.appendChild(e)}else e=i,importScripts(i),s()}).then(()=>{let e=s[i];if(!e)throw new Error(`Module ${i} didn’t register its module`);return e}));self.define=(n,r)=>{const o=e||("document"in self?document.currentScript.src:"")||location.href;if(s[o])return;let a={};const c=e=>i(e,o),l={module:{uri:o},exports:a,require:c};s[o]=Promise.all(n.map(e=>l[e]||c(e))).then(e=>(r(...e),a))}}define(["./workbox-9c191d2f"],function(e){"use strict";importScripts("/sw-notifications.js"),self.skipWaiting(),e.clientsClaim(),e.precacheAndRoute([{url:"sw-notifications.js",revision:"caef8061dfcc48b8dac7509e8f078c0e"},{url:"pwa-maskable-512x512.png",revision:"8a92772576285bc53eb579cb175fcdc5"},{url:"pwa-512x512.png",revision:"1ed93aa222b2a124947583bd0a26b66b"},{url:"pwa-192x192.png",revision:"4be41e4c812cda626852d10204ec103a"},{url:"index.html",revision:"ab59a384b37e83d800623cc32e407a95"},{url:"icon.svg",revision:"65b5f94d50e6d4d2a79ab009918450a5"},{url:"apple-touch-icon.png",revision:"02b5f5e41e6357a8ef56b56d48fe9d51"},{url:"assets/workbox-window.prod.es5-CzJxx9q2.js",revision:null},{url:"assets/web-srE0N9sL.js",revision:null},{url:"assets/web-DmQm2GKx.js",revision:null},{url:"assets/web-CsOrDJV3.js",revision:null},{url:"assets/index-DS6O5N2X.js",revision:null},{url:"assets/index-CaocK_Jj.css",revision:null},{url:"apple-touch-icon.png",revision:"02b5f5e41e6357a8ef56b56d48fe9d51"},{url:"icon.svg",revision:"65b5f94d50e6d4d2a79ab009918450a5"},{url:"pwa-192x192.png",revision:"4be41e4c812cda626852d10204ec103a"},{url:"pwa-512x512.png",revision:"1ed93aa222b2a124947583bd0a26b66b"},{url:"pwa-maskable-512x512.png",revision:"8a92772576285bc53eb579cb175fcdc5"},{url:"sw-notifications.js",revision:"caef8061dfcc48b8dac7509e8f078c0e"},{url:"manifest.webmanifest",revision:"616a674f815c845b7c24529676b6dc7b"}],{}),e.cleanupOutdatedCaches(),e.registerRoute(new e.NavigationRoute(e.createHandlerBoundToURL("index.html"),{denylist:[/^\/api\//]}))});
+/**
+ * Copyright 2018 Google Inc. All Rights Reserved.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// If the loader is already loaded, just stop.
+if (!self.define) {
+  let registry = {};
+
+  // Used for `eval` and `importScripts` where we can't get script URL by other means.
+  // In both cases, it's safe to use a global var because those functions are synchronous.
+  let nextDefineUri;
+
+  const singleRequire = (uri, parentUri) => {
+    uri = new URL(uri + ".js", parentUri).href;
+    return registry[uri] || (
+      
+        new Promise(resolve => {
+          if ("document" in self) {
+            const script = document.createElement("script");
+            script.src = uri;
+            script.onload = resolve;
+            document.head.appendChild(script);
+          } else {
+            nextDefineUri = uri;
+            importScripts(uri);
+            resolve();
+          }
+        })
+      
+      .then(() => {
+        let promise = registry[uri];
+        if (!promise) {
+          throw new Error(`Module ${uri} didn’t register its module`);
+        }
+        return promise;
+      })
+    );
+  };
+
+  self.define = (depsNames, factory) => {
+    const uri = nextDefineUri || ("document" in self ? document.currentScript.src : "") || location.href;
+    if (registry[uri]) {
+      // Module is already loading or loaded.
+      return;
+    }
+    let exports = {};
+    const require = depUri => singleRequire(depUri, uri);
+    const specialDeps = {
+      module: { uri },
+      exports,
+      require
+    };
+    registry[uri] = Promise.all(depsNames.map(
+      depName => specialDeps[depName] || require(depName)
+    )).then(deps => {
+      factory(...deps);
+      return exports;
+    });
+  };
+}
+define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
+
+  importScripts("/sw-notifications.js");
+  self.skipWaiting();
+  workbox.clientsClaim();
+  /**
+   * The precacheAndRoute() method efficiently caches and responds to
+   * requests for URLs in the manifest.
+   * See https://goo.gl/S9QRab
+   */
+  workbox.precacheAndRoute([{
+    "url": "sw-notifications.js",
+    "revision": "caef8061dfcc48b8dac7509e8f078c0e"
+  }, {
+    "url": "pwa-maskable-512x512.png",
+    "revision": "8a92772576285bc53eb579cb175fcdc5"
+  }, {
+    "url": "pwa-512x512.png",
+    "revision": "1ed93aa222b2a124947583bd0a26b66b"
+  }, {
+    "url": "pwa-192x192.png",
+    "revision": "4be41e4c812cda626852d10204ec103a"
+  }, {
+    "url": "index.html",
+    "revision": "5c230c15e32e8792657d16a5dc9d1723"
+  }, {
+    "url": "icon.svg",
+    "revision": "65b5f94d50e6d4d2a79ab009918450a5"
+  }, {
+    "url": "apple-touch-icon.png",
+    "revision": "02b5f5e41e6357a8ef56b56d48fe9d51"
+  }, {
+    "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
+    "revision": null
+  }, {
+    "url": "assets/web-fUfTT3b6.js",
+    "revision": null
+  }, {
+    "url": "assets/web-DiixGKNG.js",
+    "revision": null
+  }, {
+    "url": "assets/web-BrHRvLvI.js",
+    "revision": null
+  }, {
+    "url": "assets/index-DXDKndcU.js",
+    "revision": null
+  }, {
+    "url": "assets/index-CViEGnra.css",
+    "revision": null
+  }, {
+    "url": "apple-touch-icon.png",
+    "revision": "02b5f5e41e6357a8ef56b56d48fe9d51"
+  }, {
+    "url": "icon.svg",
+    "revision": "65b5f94d50e6d4d2a79ab009918450a5"
+  }, {
+    "url": "pwa-192x192.png",
+    "revision": "4be41e4c812cda626852d10204ec103a"
+  }, {
+    "url": "pwa-512x512.png",
+    "revision": "1ed93aa222b2a124947583bd0a26b66b"
+  }, {
+    "url": "pwa-maskable-512x512.png",
+    "revision": "8a92772576285bc53eb579cb175fcdc5"
+  }, {
+    "url": "sw-notifications.js",
+    "revision": "caef8061dfcc48b8dac7509e8f078c0e"
+  }, {
+    "url": "manifest.webmanifest",
+    "revision": "616a674f815c845b7c24529676b6dc7b"
+  }], {});
+  workbox.cleanupOutdatedCaches();
+  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
+    denylist: [/^\/api\//]
+  }));
+
+}));
