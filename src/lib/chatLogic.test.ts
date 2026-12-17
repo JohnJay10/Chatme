@@ -15,7 +15,10 @@ import {
   makeDirectConversationId,
   makeReplySnapshot,
   mergeMessageStatus,
+  reassemblePayloadChunks,
   searchMessages,
+  splitPayloadIntoChunks,
+  summarizeIncomingMessageCounts,
   toggleReactionMap,
   upsertChatMessage,
   validateSafeMediaUrl,
@@ -190,4 +193,23 @@ test('getContactRelationship resolves saved contacts, incoming, outgoing, and de
   assert.equal(getContactRelationship('u_out', 'me', contacts, requests), 'outgoing_pending');
   assert.equal(getContactRelationship('u_dec', 'me', contacts, requests), 'declined');
   assert.equal(getContactRelationship('u_new', 'me', contacts, requests), 'none');
+});
+
+test('chunked uncompressed media splitting/reassembly and incoming message summaries', () => {
+  const sample = 'data:image/jpeg;base64,' + 'A'.repeat(2500);
+  const chunks = splitPayloadIntoChunks(sample, 1024);
+  assert.equal(chunks.length, 3);
+  const joined = reassemblePayloadChunks(
+    chunks
+      .map((chunkData, index) => ({ index, chunkData }))
+      .reverse(),
+  );
+  assert.equal(joined, sample);
+
+  const summary = summarizeIncomingMessageCounts([
+    { unreadCount: 2, receivedCount: 5 },
+    { unreadCount: 1, receivedCount: 0 },
+    { unreadCount: 0, receivedCount: 4 },
+  ]);
+  assert.deepEqual(summary, { totalUnread: 3, totalReceived: 10 });
 });

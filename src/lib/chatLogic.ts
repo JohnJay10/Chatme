@@ -83,23 +83,23 @@ export interface ChatMessage {
   readAt?: string;
 }
 
-export type CallType = 'AUDIO' | 'VIDEO';
-export type CallStatus = 'RINGING' | 'CONNECTED' | 'ENDED' | 'DECLINED' | 'MISSED';
+export type CallMode = 'AUDIO' | 'VIDEO';
+export type CallStatus = 'RINGING' | 'ACCEPTED' | 'REJECTED' | 'ENDED' | 'MISSED';
 
-export interface CallSession {
+export interface CallSessionItem {
   id: string;
   conversationId: string;
   participantIds: string[];
   callerUid: string;
+  calleeUid: string;
   callerName: string;
   callerPhotoUrl: string;
-  calleeUid: string;
   calleeName: string;
   calleePhotoUrl: string;
-  callType: CallType;
+  mode: CallMode;
   status: CallStatus;
-  offer?: { type: 'offer' | 'answer'; sdp: string };
-  answer?: { type: 'offer' | 'answer'; sdp: string };
+  offer: { type: 'offer'; sdp: string };
+  answer?: { type: 'answer'; sdp: string };
   createdAt: string;
   updatedAt: string;
   endedAt?: string;
@@ -328,6 +328,39 @@ export function validateSafeMediaUrl(url: string | undefined): string | null {
     return trimmed;
   }
   return null;
+}
+
+export function summarizeIncomingMessageCounts(
+  conversations: Pick<ConversationSummary, 'unreadCount' | 'receivedCount'>[],
+): { totalUnread: number; totalReceived: number } {
+  let totalUnread = 0;
+  let totalReceived = 0;
+  for (const conv of conversations) {
+    const unread = Math.max(0, Math.floor(conv.unreadCount || 0));
+    const received = Math.max(unread, Math.floor(conv.receivedCount || 0));
+    totalUnread += unread;
+    totalReceived += received;
+  }
+  return { totalUnread, totalReceived };
+}
+
+export function splitPayloadIntoChunks(payload: string, chunkSize = 450_000): string[] {
+  if (!payload) return [];
+  const safeSize = Math.max(1024, chunkSize);
+  const chunks: string[] = [];
+  for (let i = 0; i < payload.length; i += safeSize) {
+    chunks.push(payload.slice(i, i + safeSize));
+  }
+  return chunks;
+}
+
+export function reassemblePayloadChunks(
+  chunks: { index: number; chunkData: string }[],
+): string {
+  return [...chunks]
+    .sort((a, b) => a.index - b.index)
+    .map((c) => c.chunkData)
+    .join('');
 }
 
 export type DirectoryRelationship =

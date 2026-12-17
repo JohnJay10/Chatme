@@ -1,6 +1,11 @@
 @import "tailwindcss";
 
 @layer base {
+  html, body {
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: "DM Sans", system-ui, -apple-system, sans-serif;
     background-color: #FFFFFF;
@@ -14,4 +19,12 @@
   code, pre, .font-mono {
     font-family: "JetBrains Mono", ui-monospace, monospace;
   }
+}
+
+.safe-pb {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.safe-pt {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
 }

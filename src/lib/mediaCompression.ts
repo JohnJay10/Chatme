@@ -10,17 +10,27 @@ export interface PreparedMediaPayload {
   durationSec?: number;
 }
 
-export const INLINE_ATTACHMENT_MAX_CHARS = 650_000;
-export const ATTACHMENT_CHUNK_CHARS = 450_000;
-export const MAX_IMAGE_BYTES = 18 * 1024 * 1024;
-export const MAX_MEDIA_BYTES = 12 * 1024 * 1024;
-export const MAX_VOICE_BYTES = 5 * 1024 * 1024;
+export const MAX_INLINE_DATA_URL_LENGTH = 450_000;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB uncompressed original photo limit
+const MAX_MEDIA_BYTES = 520_000;
 
 export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx === -1) return dataUrl.length;
   const base64Len = dataUrl.length - commaIdx - 1;
   return Math.floor((base64Len * 3) / 4);
+}
+
+export function inferImageMimeFromName(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  return 'image/jpeg';
 }
 
 export function blobToDataUrl(blob: Blob): Promise<string> {
@@ -38,17 +48,6 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export function splitDataUrlIntoChunks(
-  dataUrl: string,
-  chunkSize = ATTACHMENT_CHUNK_CHARS,
-): string[] {
-  const chunks: string[] = [];
-  for (let i = 0; i < dataUrl.length; i += chunkSize) {
-    chunks.push(dataUrl.slice(i, i + chunkSize));
-  }
-  return chunks;
-}
-
 function readVideoDuration(src: string): Promise<number> {
   return new Promise((resolve) => {
     const video = document.createElement('video');
@@ -63,36 +62,49 @@ function readVideoDuration(src: string): Promise<number> {
 }
 
 /**
- * Preserves the exact original image without compression or resizing.
+ * Preserves the exact original photo without resizing or compression loss.
+ * Normalizes missing mobile MIME headers so <img> renders reliably across Android & iOS.
  */
-export async function prepareOriginalImageFile(file: File): Promise<PreparedMediaPayload> {
+export async function prepareImageFile(file: File): Promise<PreparedMediaPayload> {
   if (file.size > MAX_IMAGE_BYTES) {
     throw new Error(
-      `Image is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum uncompressed photo size is 18 MB.`,
+      `Photo is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Uncompressed photos up to 10 MB are supported.`,
     );
   }
-  const dataUrl = await blobToDataUrl(file);
+
+  let dataUrl = await blobToDataUrl(file);
+  const resolvedMime =
+    file.type && file.type.startsWith('image/')
+      ? file.type
+      : inferImageMimeFromName(file.name || 'photo.jpg');
+
+  // Some mobile browsers emit data:application/octet-stream or data:;base64 when file.type is blank
+  const base64Idx = dataUrl.indexOf(';base64,');
+  if (base64Idx !== -1 && !dataUrl.startsWith('data:image/')) {
+    dataUrl = `data:${resolvedMime}${dataUrl.slice(base64Idx)}`;
+  }
+
   const byteSize = file.size || estimateDataUrlBytes(dataUrl);
   return {
     type: 'IMAGE',
     dataUrl,
-    mimeType: file.type || 'image/jpeg',
+    mimeType: resolvedMime,
     fileName: file.name.slice(0, 180) || 'photo.jpg',
     compressedBytes: byteSize,
     originalBytes: byteSize,
   };
 }
 
-// Kept as alias for backwards compatibility
-export const compressImageFile = prepareOriginalImageFile;
-
 export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload> {
   if (file.size > MAX_MEDIA_BYTES) {
     throw new Error(
-      `Video is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum video clip size is 12 MB.`,
+      `Video is ${Math.round(file.size / 1024)} KB. Inline video clips are capped at 500 KB (about 5–10s).`,
     );
   }
   const dataUrl = await blobToDataUrl(file);
+  if (dataUrl.length > 720_000) {
+    throw new Error('Encoded video exceeds 500 KB inline sync limit.');
+  }
   const durationSec = await readVideoDuration(dataUrl);
   return {
     type: 'VIDEO',
@@ -108,10 +120,13 @@ export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload
 export async function prepareDocumentFile(file: File): Promise<PreparedMediaPayload> {
   if (file.size > MAX_MEDIA_BYTES) {
     throw new Error(
-      `Document is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Maximum document size is 12 MB.`,
+      `Document is ${Math.round(file.size / 1024)} KB. Inline document sharing is capped at 500 KB.`,
     );
   }
   const dataUrl = await blobToDataUrl(file);
+  if (dataUrl.length > 720_000) {
+    throw new Error('Encoded document exceeds 500 KB inline sync limit.');
+  }
   return {
     type: 'DOCUMENT',
     dataUrl,
@@ -123,12 +138,12 @@ export async function prepareDocumentFile(file: File): Promise<PreparedMediaPayl
 }
 
 export async function prepareVoiceBlob(blob: Blob, durationSec: number): Promise<PreparedMediaPayload> {
-  if (blob.size > MAX_VOICE_BYTES) {
-    throw new Error('Voice note exceeded 5 MB limit.');
+  if (blob.size > MAX_MEDIA_BYTES) {
+    throw new Error('Voice note exceeded 500 KB limit. Keep voice notes under 60 seconds.');
   }
   const dataUrl = await blobToDataUrl(blob);
   const mime = blob.type || 'audio/webm';
-  const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+  const ext = mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac') ? 'm4a' : 'webm';
   return {
     type: 'VOICE',
     dataUrl,

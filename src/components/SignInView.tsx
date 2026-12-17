@@ -4,42 +4,53 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface SignInViewProps {
   onGoogleSignIn: () => void;
+  onGoogleRedirectSignIn?: () => void;
   isSigningIn: boolean;
   authError: string | null;
 }
 
 export function SignInView({
   onGoogleSignIn,
+  onGoogleRedirectSignIn,
   isSigningIn,
   authError,
 }: SignInViewProps) {
   return (
-    <div className="min-h-screen bg-[#F5F8FC] flex flex-col">
-      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-8">
+    <div className="min-h-dvh bg-[#F5F8FC] flex flex-col">
+      <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-4">
         <ChatMeLogo size={40} />
         <PWAInstallButton />
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-8 flex items-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          <section className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-8 sm:p-10 flex flex-col justify-between">
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-8 flex items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
+          <section className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-6 sm:p-10 flex flex-col justify-between">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-[#0E4DA4] mb-3">
                 BiroBlue Edition
               </p>
-              <h1 className="font-display text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight text-balance mb-4">
+              <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight text-balance mb-4">
                 Crisp, reliable messaging built for fast and slow networks.
               </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-8">
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl mb-6 sm:mb-8">
                 Sign in securely with your Google account. Your chats stay cached locally, queue automatically when data drops, and sync live the moment signal returns.
               </p>
 
               {authError && (
                 <div
                   role="alert"
-                  className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+                  className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 space-y-2"
                 >
-                  {authError}
+                  <p>{authError}</p>
+                  {onGoogleRedirectSignIn && (
+                    <button
+                      type="button"
+                      onClick={onGoogleRedirectSignIn}
+                      className="text-xs font-semibold text-[#0E4DA4] underline cursor-pointer"
+                    >
+                      Popup blocked on phone? Tap here to sign in via full-page redirect
+                    </button>
+                  )}
                 </div>
               )}
 

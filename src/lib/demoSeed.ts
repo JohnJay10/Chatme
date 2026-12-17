@@ -161,6 +161,7 @@ export function buildInitialDemoState(): {
         lastMessageAt: t2,
         lastMessageSenderId: 'demo_tunde',
         unreadCount: 0,
+        receivedCount: 1,
       },
       {
         id: convChidinma,
@@ -172,6 +173,7 @@ export function buildInitialDemoState(): {
         lastMessageAt: t3,
         lastMessageSenderId: 'demo_chidinma',
         unreadCount: 1,
+        receivedCount: 1,
       },
     ],
     messagesByConv: {
