@@ -464,7 +464,10 @@ export function ChatThread({
       : 0;
 
   return (
-    <main className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 relative">
+    <main
+      key={conversation.id}
+      className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 relative animate-chatme-screen-in"
+    >
       {/* Hidden file inputs for media attachments */}
       <input
         ref={imageInputRef}
@@ -800,7 +803,7 @@ export function ChatThread({
                         />
                         <div
                           role="menu"
-                          className={`fixed inset-x-0 bottom-0 z-50 rounded-t-3xl bg-white border-t border-slate-200 shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-2 sm:pb-2 sm:p-2 sm:space-y-1.5 sm:rounded-2xl sm:border sm:shadow-lg sm:inset-auto sm:w-56 sm:absolute ${
+                          className={`fixed inset-x-0 bottom-0 z-50 rounded-t-3xl bg-white border-t border-slate-200 shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-2 animate-chatme-sheet-up sm:animate-none sm:pb-2 sm:p-2 sm:space-y-1.5 sm:rounded-2xl sm:border sm:shadow-lg sm:inset-auto sm:w-56 sm:absolute ${
                             actionMenuPlacement === 'down' ? 'sm:top-10' : 'sm:bottom-10'
                           } ${isMine ? 'sm:right-0' : 'sm:left-0'}`}
                         >
@@ -1124,7 +1127,7 @@ export function ChatThread({
                     className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] hover:text-[#0E4DA4] flex items-center gap-2.5 cursor-pointer"
                   >
                     <Film className="w-4 h-4 text-[#0E4DA4]" />
-                    Video clip (&le; 12 MB)
+                    Video clip (&le; 500 KB)
                   </button>
                   <button
                     type="button"
@@ -1133,7 +1136,7 @@ export function ChatThread({
                     className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] hover:text-[#0E4DA4] flex items-center gap-2.5 cursor-pointer"
                   >
                     <FileText className="w-4 h-4 text-[#0E4DA4]" />
-                    Document (&le; 12 MB)
+                    Document (&le; 500 KB)
                   </button>
                 </div>
               )}

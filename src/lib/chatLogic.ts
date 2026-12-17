@@ -83,10 +83,11 @@ export interface ChatMessage {
   readAt?: string;
 }
 
-export type CallMode = 'AUDIO' | 'VIDEO';
-export type CallStatus = 'RINGING' | 'ACCEPTED' | 'REJECTED' | 'ENDED' | 'MISSED';
+export type CallType = 'AUDIO' | 'VIDEO';
+export type CallMode = CallType;
+export type CallStatus = 'RINGING' | 'CONNECTED' | 'ENDED' | 'DECLINED' | 'MISSED';
 
-export interface CallSessionItem {
+export interface CallSession {
   id: string;
   conversationId: string;
   participantIds: string[];
@@ -96,14 +97,16 @@ export interface CallSessionItem {
   callerPhotoUrl: string;
   calleeName: string;
   calleePhotoUrl: string;
-  mode: CallMode;
+  callType: CallType;
   status: CallStatus;
-  offer: { type: 'offer'; sdp: string };
+  offer?: { type: 'offer'; sdp: string };
   answer?: { type: 'answer'; sdp: string };
   createdAt: string;
   updatedAt: string;
   endedAt?: string;
 }
+
+export type CallSessionItem = CallSession;
 
 export interface ConversationSummary {
   id: string;

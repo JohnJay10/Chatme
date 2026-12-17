@@ -13975,15 +13975,15 @@ function registerVersion(libraryKeyOrName, version, variant) {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
-var DB_NAME$2 = "firebase-heartbeat-database";
+var DB_NAME$1 = "firebase-heartbeat-database";
 var DB_VERSION$1 = 1;
-var STORE_NAME$1 = "firebase-heartbeat-store";
+var STORE_NAME = "firebase-heartbeat-store";
 var dbPromise = null;
 function getDbPromise() {
-	if (!dbPromise) dbPromise = openDB(DB_NAME$2, DB_VERSION$1, { upgrade: (db, oldVersion) => {
+	if (!dbPromise) dbPromise = openDB(DB_NAME$1, DB_VERSION$1, { upgrade: (db, oldVersion) => {
 		switch (oldVersion) {
 			case 0: try {
-				db.createObjectStore(STORE_NAME$1);
+				db.createObjectStore(STORE_NAME);
 			} catch (e) {
 				console.warn(e);
 			}
@@ -13995,8 +13995,8 @@ function getDbPromise() {
 }
 async function readHeartbeatsFromIndexedDB(app) {
 	try {
-		const tx = (await getDbPromise()).transaction(STORE_NAME$1);
-		const result = await tx.objectStore(STORE_NAME$1).get(computeKey(app));
+		const tx = (await getDbPromise()).transaction(STORE_NAME);
+		const result = await tx.objectStore(STORE_NAME).get(computeKey(app));
 		await tx.done;
 		return result;
 	} catch (e) {
@@ -14009,8 +14009,8 @@ async function readHeartbeatsFromIndexedDB(app) {
 }
 async function writeHeartbeatsToIndexedDB(app, heartbeatObject) {
 	try {
-		const tx = (await getDbPromise()).transaction(STORE_NAME$1, "readwrite");
-		await tx.objectStore(STORE_NAME$1).put(heartbeatObject, computeKey(app));
+		const tx = (await getDbPromise()).transaction(STORE_NAME, "readwrite");
+		await tx.objectStore(STORE_NAME).put(heartbeatObject, computeKey(app));
 		await tx.done;
 	} catch (e) {
 		if (e instanceof FirebaseError) logger.warn(e.message);
@@ -20429,7 +20429,7 @@ function _getWorkerGlobalScope() {
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
-var DB_NAME$1 = "firebaseLocalStorageDb";
+var DB_NAME = "firebaseLocalStorageDb";
 var DB_VERSION = 1;
 var DB_OBJECTSTORE_NAME = "firebaseLocalStorage";
 var DB_DATA_KEYPATH = "fbase_key";
@@ -20494,10 +20494,10 @@ function getObjectStore(db, isReadWrite) {
 	return db.transaction([DB_OBJECTSTORE_NAME], isReadWrite ? "readwrite" : "readonly").objectStore(DB_OBJECTSTORE_NAME);
 }
 function _deleteDatabase() {
-	return new DBPromise(indexedDB.deleteDatabase(DB_NAME$1)).toPromise();
+	return new DBPromise(indexedDB.deleteDatabase(DB_NAME)).toPromise();
 }
 function _openDatabase() {
-	const request = indexedDB.open(DB_NAME$1, DB_VERSION);
+	const request = indexedDB.open(DB_NAME, DB_VERSION);
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		const timer = setTimeout(() => {
@@ -50731,6 +50731,81 @@ var vt = "4.21.0";
 		}, a._setSettings(r), a;
 	}, "PUBLIC").setMultipleInstances(true)), registerVersion(Ct, vt, e), registerVersion(Ct, vt, "esm2020");
 })();
+// node_modules/firebase/app/dist/esm/index.esm.js
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+registerVersion("firebase", "13.5.1", "app");
+var firebase_applet_config_default = {
+	projectId: "biodata-504611",
+	appId: "1:347676963668:web:ee71efd140e0567f6e4ec1",
+	apiKey: "AIzaSyA18UZt_RdpCZtZzAn6jfaNrlxIA4ZfHlw",
+	authDomain: "biodata-504611.firebaseapp.com",
+	firestoreDatabaseId: "ai-studio-chatme-544bae89-88f3-469a-b334-ffe8f434b53e",
+	storageBucket: "biodata-504611.firebasestorage.app",
+	messagingSenderId: "347676963668",
+	measurementId: "",
+	oAuthClientId: "347676963668-htcbs0l57au4j2i31g2fr5sol1h1qj82.apps.googleusercontent.com",
+	recaptchaSiteKey: ""
+};
+// src/firebase.ts
+var app = initializeApp(firebase_applet_config_default);
+var db = getFirestore(app, firebase_applet_config_default.firestoreDatabaseId);
+var auth = getAuth(app);
+var googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: "select_account" });
+var OperationType = /* @__PURE__ */ function(OperationType) {
+	OperationType["CREATE"] = "create";
+	OperationType["UPDATE"] = "update";
+	OperationType["DELETE"] = "delete";
+	OperationType["LIST"] = "list";
+	OperationType["GET"] = "get";
+	OperationType["WRITE"] = "write";
+	return OperationType;
+}({});
+function handleFirestoreError(error, operationType, path) {
+	const errInfo = {
+		error: error instanceof Error ? error.message : String(error),
+		authInfo: {
+			userId: auth.currentUser?.uid,
+			email: auth.currentUser?.email,
+			emailVerified: auth.currentUser?.emailVerified,
+			isAnonymous: auth.currentUser?.isAnonymous,
+			tenantId: auth.currentUser?.tenantId,
+			providerInfo: auth.currentUser?.providerData?.map((provider) => ({
+				providerId: provider.providerId,
+				email: provider.email
+			})) || []
+		},
+		operationType,
+		path
+	};
+	console.error("Firestore Error: ", JSON.stringify(errInfo));
+	throw new Error(JSON.stringify(errInfo));
+}
+async function testConnection() {
+	try {
+		await getDocFromServer(Ye(db, "test", "connection"));
+		return true;
+	} catch (error) {
+		if (error instanceof Error && error.message.includes("the client is offline")) console.error("Please check your Firebase configuration.");
+		return false;
+	}
+}
+testConnection();
 // node_modules/lucide-react/dist/esm/shared/src/utils.js
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -50835,45 +50910,6 @@ var Bell = createLucideIcon("bell", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var CameraOff = createLucideIcon("camera-off", [
-	["path", {
-		d: "M14.564 14.558a3 3 0 1 1-4.122-4.121",
-		key: "1rnrzw"
-	}],
-	["path", {
-		d: "m2 2 20 20",
-		key: "1ooewy"
-	}],
-	["path", {
-		d: "M20 20H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 .819-.175",
-		key: "1x3arw"
-	}],
-	["path", {
-		d: "M9.695 4.024A2 2 0 0 1 10.004 4h3.993a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v7.344",
-		key: "1i84u0"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var Camera = createLucideIcon("camera", [["path", {
-	d: "M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z",
-	key: "18u6gg"
-}], ["circle", {
-	cx: "12",
-	cy: "13",
-	r: "3",
-	key: "1vg3eu"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var CheckCheck = createLucideIcon("check-check", [["path", {
 	d: "M18 6 7 17l-5-5",
 	key: "116fxf"
@@ -50900,6 +50936,26 @@ var Check = createLucideIcon("check", [["path", {
 var ChevronDown = createLucideIcon("chevron-down", [["path", {
 	d: "m6 9 6 6 6-6",
 	key: "qrunsl"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ChevronLeft = createLucideIcon("chevron-left", [["path", {
+	d: "m15 18-6-6 6-6",
+	key: "1wnfg3"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ChevronRight = createLucideIcon("chevron-right", [["path", {
+	d: "m9 18 6-6-6-6",
+	key: "mthhwq"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -51286,26 +51342,6 @@ var Pencil = createLucideIcon("pencil", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var PhoneIncoming = createLucideIcon("phone-incoming", [
-	["path", {
-		d: "M16 2v6h6",
-		key: "1mfrl5"
-	}],
-	["path", {
-		d: "m22 2-6 6",
-		key: "6f0sa0"
-	}],
-	["path", {
-		d: "M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384",
-		key: "9njp5v"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var PhoneOff = createLucideIcon("phone-off", [
 	["path", {
 		d: "M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272",
@@ -51417,6 +51453,19 @@ var Send = createLucideIcon("send", [["path", {
 }], ["path", {
 	d: "m21.854 2.147-10.94 10.939",
 	key: "12cjpa"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ShieldCheck = createLucideIcon("shield-check", [["path", {
+	d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+	key: "oel41y"
+}], ["path", {
+	d: "m9 12 2 2 4-4",
+	key: "dzmm74"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -51599,6 +51648,26 @@ var Users = createLucideIcon("users", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var VideoOff = createLucideIcon("video-off", [
+	["path", {
+		d: "M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196",
+		key: "w8jjjt"
+	}],
+	["path", {
+		d: "M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2",
+		key: "1xawa7"
+	}],
+	["path", {
+		d: "m2 2 20 20",
+		key: "1ooewy"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Video = createLucideIcon("video", [["path", {
 	d: "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5",
 	key: "ftymec"
@@ -51729,81 +51798,6 @@ var X = createLucideIcon("x", [["path", {
 	d: "m6 6 12 12",
 	key: "d8bk6v"
 }]]);
-// node_modules/firebase/app/dist/esm/index.esm.js
-/**
-* @license
-* Copyright 2020 Google LLC
-*
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
-*
-*   http://www.apache.org/licenses/LICENSE-2.0
-*
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
-*/
-registerVersion("firebase", "13.5.1", "app");
-var firebase_applet_config_default = {
-	projectId: "gen-lang-client-0251649302",
-	appId: "1:73387531353:web:2441f5baca27c9c8c8a548",
-	apiKey: "AIzaSyCRsTH4tZizZPKqhB3ALwhpM-00wEK6QSk",
-	authDomain: "gen-lang-client-0251649302.firebaseapp.com",
-	firestoreDatabaseId: "ai-studio-583a854d-eea6-45f2-8f15-b4b82c3f4a7d",
-	storageBucket: "gen-lang-client-0251649302.firebasestorage.app",
-	messagingSenderId: "73387531353",
-	measurementId: "",
-	oAuthClientId: "73387531353-mqf1nlo3bbn0uh9redhdm3ka8mvci8ja.apps.googleusercontent.com",
-	recaptchaSiteKey: ""
-};
-// src/firebase.ts
-var app = initializeApp(firebase_applet_config_default);
-var db = getFirestore(app, firebase_applet_config_default.firestoreDatabaseId);
-var auth = getAuth(app);
-var googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: "select_account" });
-var OperationType = /* @__PURE__ */ function(OperationType) {
-	OperationType["CREATE"] = "create";
-	OperationType["UPDATE"] = "update";
-	OperationType["DELETE"] = "delete";
-	OperationType["LIST"] = "list";
-	OperationType["GET"] = "get";
-	OperationType["WRITE"] = "write";
-	return OperationType;
-}({});
-function handleFirestoreError(error, operationType, path) {
-	const errInfo = {
-		error: error instanceof Error ? error.message : String(error),
-		authInfo: {
-			userId: auth.currentUser?.uid,
-			email: auth.currentUser?.email,
-			emailVerified: auth.currentUser?.emailVerified,
-			isAnonymous: auth.currentUser?.isAnonymous,
-			tenantId: auth.currentUser?.tenantId,
-			providerInfo: auth.currentUser?.providerData?.map((provider) => ({
-				providerId: provider.providerId,
-				email: provider.email
-			})) || []
-		},
-		operationType,
-		path
-	};
-	console.error("Firestore Error: ", JSON.stringify(errInfo));
-	throw new Error(JSON.stringify(errInfo));
-}
-async function testConnection() {
-	try {
-		await getDocFromServer(Ye(db, "test", "connection"));
-		return true;
-	} catch (error) {
-		if (error instanceof Error && error.message.includes("the client is offline")) console.error("Please check your Firebase configuration.");
-		return false;
-	}
-}
-testConnection();
 // node_modules/react/cjs/react-jsx-runtime.production.js
 /**
 * @license React
@@ -51939,6 +51933,268 @@ function ChatMeLogo({ size = 40, showWordmark = true, inverted = false }) {
 			children: "ChatMe"
 		})]
 	});
+}
+// src/components/OnboardingStage.tsx
+function OnboardingStage({ slideId, direction }) {
+	const [previewMuted, setPreviewMuted] = (0, import_react.useState)(false);
+	const [previewVideoOn, setPreviewVideoOn] = (0, import_react.useState)(true);
+	const [previewAccepted, setPreviewAccepted] = (0, import_react.useState)(false);
+	const animClass = direction === "next" ? "animate-chatme-slide-next" : "animate-chatme-slide-prev";
+	if (slideId === "instant-chat") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `w-full h-full flex flex-col justify-between text-white ${animClass}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between gap-3 pb-4 border-b border-white/15",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-3 min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-10 h-10 rounded-full bg-white text-[#0E4DA4] font-display font-bold text-sm flex items-center justify-center shrink-0",
+						children: "TA"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-display font-bold text-sm truncate",
+							children: "Tunde Adebayo"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-xs text-white/75 truncate",
+							children: "typing..."
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1.5 text-white/80 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4 ml-2" })]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "py-4 space-y-3 my-auto",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "animate-chatme-bubble-pop max-w-[85%] rounded-2xl rounded-bl-sm bg-white/15 backdrop-blur-xs px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed",
+						style: { animationDelay: "60ms" },
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Just got to Victoria Island. Network flickered on the bridge." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "block text-[10px] text-white/65 mt-1 text-right tabular-nums",
+							children: "09:41 AM"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "animate-chatme-bubble-pop ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-white text-slate-900 px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed shadow-md",
+						style: { animationDelay: "150ms" },
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-medium",
+							children: "No worries! ChatMe queued everything offline and synced it live."
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-end gap-1 mt-1 text-[10px] text-slate-500 tabular-nums",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "09:42 AM" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-[#0E4DA4]" })]
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "animate-chatme-bubble-pop max-w-[78%] rounded-2xl rounded-bl-sm bg-white/15 backdrop-blur-xs px-3.5 py-2.5 text-xs sm:text-sm",
+						style: { animationDelay: "240ms" },
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Those BiroBlue read ticks are instant." })
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "pt-3 border-t border-white/15 flex items-center justify-between text-xs text-white/80",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "inline-flex items-center gap-1.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Wifi, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Offline Queue Ready" })]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+					className: "inline-flex items-center gap-1 font-semibold text-white",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Sound Alerts On" })]
+				})]
+			})
+		]
+	}, slideId);
+	if (slideId === "voice-video") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `w-full h-full flex flex-col justify-between text-white ${animClass}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between text-xs text-white/80",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-semibold",
+					children: "ChatMe Voice & Video"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "tabular-nums",
+					children: "02:18 HD"
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "my-auto py-5 flex flex-col items-center text-center",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative mb-5 flex items-center justify-center",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute -inset-4 rounded-full border border-white/30 animate-chatme-ripple" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "absolute -inset-7 rounded-full border border-white/20 animate-chatme-ripple",
+								style: { animationDelay: "700ms" }
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-20 h-20 rounded-full bg-white text-[#0E4DA4] font-display font-extrabold text-2xl flex items-center justify-center shadow-lg",
+								children: "CO"
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "font-display text-lg sm:text-xl font-bold",
+						children: "Chidinma Okafor"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-xs text-white/80 mt-1",
+						children: previewMuted ? "Microphone muted in preview" : previewVideoOn ? "Connected · HD voice & video" : "Connected · Voice-only mode"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "mt-5 h-7 flex items-center justify-center gap-1.5",
+						"aria-hidden": "true",
+						children: [
+							0,
+							1,
+							2,
+							3,
+							4,
+							5,
+							6
+						].map((idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `w-1 rounded-full bg-white/85 ${previewMuted ? "h-1.5 opacity-40" : "h-6 animate-chatme-wave"}`,
+							style: { animationDelay: `${idx * 110}ms` }
+						}, idx))
+					})
+				]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-center gap-3 pt-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => setPreviewMuted((v) => !v),
+					"aria-label": previewMuted ? "Unmute call preview" : "Mute call preview",
+					className: `min-h-[44px] px-4 rounded-2xl text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer ${previewMuted ? "bg-white text-[#0E4DA4]" : "bg-white/15 hover:bg-white/25 text-white"}`,
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: previewMuted ? "Muted" : "Mic On" })]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					type: "button",
+					onClick: () => setPreviewVideoOn((v) => !v),
+					"aria-label": previewVideoOn ? "Turn off video preview" : "Turn on video preview",
+					className: `min-h-[44px] px-4 rounded-2xl text-xs font-semibold inline-flex items-center gap-2 transition-colors shadow-md cursor-pointer ${previewVideoOn ? "bg-emerald-500 hover:bg-emerald-600 text-white" : "bg-white/15 hover:bg-white/25 text-white"}`,
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: previewVideoOn ? "Video On" : "Audio Only" })]
+				})]
+			})
+		]
+	}, slideId);
+	if (slideId === "original-media") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `w-full h-full flex flex-col justify-between text-white ${animClass}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between text-xs text-white/80 pb-3 border-b border-white/15",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-semibold",
+					children: "Original Quality Media"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Up to 10 MB · Zero Compression" })]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "my-auto py-4 space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "animate-chatme-float rounded-2xl bg-white text-slate-900 p-3 shadow-lg",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "h-28 sm:h-32 rounded-xl bg-gradient-to-br from-[#0E4DA4] via-[#1B68D2] to-[#08306B] flex flex-col items-center justify-center text-white relative overflow-hidden",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-8 h-8 mb-1.5 opacity-95" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-xs font-semibold",
+								children: "Lagos_Skyline_Original.jpg"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[11px] text-white/80 tabular-nums mt-0.5",
+								children: "4.8 MB · 100% Full Resolution"
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-2.5 flex items-center justify-between text-xs text-slate-600 px-1",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "font-semibold text-slate-900",
+							children: "Ready on mobile & desktop"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-4 h-4 text-[#0E4DA4]" })]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "rounded-2xl bg-white/15 px-3.5 py-2.5 flex items-center gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-9 h-9 rounded-full bg-white text-[#0E4DA4] flex items-center justify-center shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4" })
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex-1 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "h-1.5 rounded-full bg-white/25 overflow-hidden",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-full w-2/3 bg-white rounded-full" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between text-[11px] text-white/80 mt-1 tabular-nums",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Voice note" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "0:18 · 1.5x" })]
+						})]
+					})]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "pt-2 flex items-center justify-between text-xs text-white/80",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Unread counters synced live" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-semibold text-white",
+					children: "3 unread · 12 received"
+				})]
+			})
+		]
+	}, slideId);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `w-full h-full flex flex-col justify-between text-white ${animClass}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between text-xs text-white/80 pb-3 border-b border-white/15",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-semibold",
+					children: "Registered ChatMe Directory"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "One-tap add" })]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "my-auto py-4 space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "rounded-2xl bg-white text-slate-900 p-4 shadow-lg space-y-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-11 h-11 rounded-full bg-[#EBF2FC] text-[#0E4DA4] font-display font-bold text-sm flex items-center justify-center shrink-0",
+							children: "MI"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex-1 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-display font-bold text-sm text-slate-900 truncate",
+								children: "Musa Ibrahim"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-xs text-slate-500 truncate",
+								children: "Abuja · Sent you a contact request"
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex items-center gap-2",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: () => setPreviewAccepted((v) => !v),
+							className: "flex-1 min-h-[40px] rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer",
+							children: [previewAccepted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: previewAccepted ? "Connected in Contacts" : "Add to Contacts" })]
+						})
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "rounded-2xl bg-white/15 px-3.5 py-3 flex items-center gap-3 text-xs",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "w-5 h-5 text-white shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-white/90 leading-snug",
+						children: "Verified Google Sign-In keeps your account portable between Android app and web."
+					})]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "pt-2 flex items-center justify-between text-xs text-white/80",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Android Native Shell" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "font-semibold text-white",
+					children: "Ready to launch"
+				})]
+			})
+		]
+	}, slideId);
 }
 // src/hooks/usePWAInstall.ts
 function usePWAInstall() {
@@ -52493,9 +52749,9 @@ var SystemBarsPluginWeb = class extends WebPlugin {
 };
 registerPlugin("SystemBars", { web: () => new SystemBarsPluginWeb() });
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-Dlsq4Tnc.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-srE0N9sL.js").then((m) => new m.AppWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-Cd_qMvtH.js").then((m) => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-CsOrDJV3.js").then((m) => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -52592,7 +52848,7 @@ var ProviderId;
 	ProviderId["PHONE"] = "phone";
 })(ProviderId || (ProviderId = {}));
 // node_modules/@capacitor-firebase/authentication/dist/esm/index.js
-var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-ChrIK-YK.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
+var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-DmQm2GKx.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
 // src/lib/nativeMobile.ts
 function isNativeMobileApp() {
 	try {
@@ -52661,21 +52917,29 @@ async function signOutNativeIfNeeded() {
 	await FirebaseAuthentication.signOut().catch(() => void 0);
 }
 // src/components/PWAInstallButton.tsx
-function PWAInstallButton() {
+function PWAInstallButton({ compact = false }) {
 	const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 	const [showIOSGuide, setShowIOSGuide] = (0, import_react.useState)(false);
 	if (isInstalled || isNativeMobileApp()) return null;
 	if (isInstallable) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 		type: "button",
 		onClick: () => void install(),
-		className: "min-h-[40px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] transition-colors cursor-pointer whitespace-nowrap",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), "Install App"]
+		title: "Install ChatMe App",
+		className: `min-h-[36px] sm:min-h-[40px] ${compact ? "px-2 sm:px-3" : "px-3"} rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] transition-colors cursor-pointer whitespace-nowrap`,
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+			className: compact ? "hidden sm:inline" : "",
+			children: "Install App"
+		})]
 	});
 	if (isIOS) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 		type: "button",
 		onClick: () => setShowIOSGuide(true),
-		className: "min-h-[40px] px-3 rounded-xl border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#DCE8FA] transition-colors cursor-pointer whitespace-nowrap",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), "Install iOS"]
+		title: "Install ChatMe on iOS",
+		className: `min-h-[36px] sm:min-h-[40px] ${compact ? "px-2 sm:px-3" : "px-3"} rounded-xl border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#DCE8FA] transition-colors cursor-pointer whitespace-nowrap`,
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+			className: compact ? "hidden sm:inline" : "",
+			children: "Install iOS"
+		})]
 	}), showIOSGuide && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		className: "fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4",
 		role: "dialog",
@@ -52710,49 +52974,226 @@ function PWAInstallButton() {
 	})] });
 	return null;
 }
+// src/lib/onboardingSlides.ts
+var ONBOARDING_SLIDES = [
+	{
+		id: "instant-chat",
+		kicker: "Built for everyday messaging",
+		title: "Fast chats that never drop a word",
+		description: "Messages queue offline automatically when network drops and deliver in order with live BiroBlue read ticks the second signal returns.",
+		highlights: [
+			"Offline outbox queue",
+			"Sent, delivered & read ticks",
+			"Instant typing state"
+		]
+	},
+	{
+		id: "voice-video",
+		kicker: "Crystal-clear calling",
+		title: "One-tap voice and video calls",
+		description: "Start face-to-face video or crisp voice calls directly from any chat with ringtone alerts and quick mute or camera controls.",
+		highlights: [
+			"Incoming call ringtone",
+			"Speaker & mic controls",
+			"Picture-in-picture video"
+		]
+	},
+	{
+		id: "original-media",
+		kicker: "Full resolution, zero guesswork",
+		title: "Share original photos and voice notes",
+		description: "Send uncompressed original photos up to 10 MB, short videos, documents, and voice notes with unread sound alerts and counters.",
+		highlights: [
+			"Uncompressed photos",
+			"Voice notes up to 1 min",
+			"Unread badge & sound alerts"
+		]
+	},
+	{
+		id: "trusted-contacts",
+		kicker: "Your circle on your terms",
+		title: "Discover people and start chatting",
+		description: "Browse registered ChatMe users, send or accept contact requests in one tap, and sign in effortlessly with your verified Google account.",
+		highlights: [
+			"One-tap Google Sign-In",
+			"Contact requests directory",
+			"Android app & PWA ready"
+		]
+	}
+];
+function clampOnboardingStep(step, total = ONBOARDING_SLIDES.length) {
+	if (total <= 0) return 0;
+	if (!Number.isFinite(step)) return 0;
+	return Math.max(0, Math.min(Math.trunc(step), total - 1));
+}
+function nextOnboardingStep(step, total = ONBOARDING_SLIDES.length) {
+	return clampOnboardingStep(step + 1, total);
+}
+function prevOnboardingStep(step, total = ONBOARDING_SLIDES.length) {
+	return clampOnboardingStep(step - 1, total);
+}
+function resolveSwipeDeltaStep(deltaX, currentStep, thresholdPx = 44, total = ONBOARDING_SLIDES.length) {
+	if (deltaX <= -thresholdPx) return nextOnboardingStep(currentStep, total);
+	if (deltaX >= thresholdPx) return prevOnboardingStep(currentStep, total);
+	return clampOnboardingStep(currentStep, total);
+}
 // src/components/SignInView.tsx
 function SignInView({ onGoogleSignIn, onGoogleRedirectSignIn, isSigningIn, authError }) {
+	const [step, setStep] = (0, import_react.useState)(0);
+	const [direction, setDirection] = (0, import_react.useState)("next");
+	const swipeStartXRef = (0, import_react.useRef)(null);
+	const slide = ONBOARDING_SLIDES[step];
+	const isFirst = step === 0;
+	const isLast = step === ONBOARDING_SLIDES.length - 1;
+	const goToStep = (target) => {
+		const clamped = clampOnboardingStep(target);
+		if (clamped === step) return;
+		setDirection(clamped > step ? "next" : "prev");
+		setStep(clamped);
+	};
+	const handleNext = () => {
+		if (isLast) return;
+		setDirection("next");
+		setStep((cur) => nextOnboardingStep(cur));
+	};
+	const handlePrev = () => {
+		if (isFirst) return;
+		setDirection("prev");
+		setStep((cur) => prevOnboardingStep(cur));
+	};
+	const handlePointerDown = (e) => {
+		swipeStartXRef.current = e.clientX;
+	};
+	const handlePointerUp = (e) => {
+		if (swipeStartXRef.current === null) return;
+		const deltaX = e.clientX - swipeStartXRef.current;
+		swipeStartXRef.current = null;
+		const next = resolveSwipeDeltaStep(deltaX, step);
+		if (next !== step) {
+			setDirection(next > step ? "next" : "prev");
+			setStep(next);
+		}
+	};
+	const copyAnimClass = direction === "next" ? "animate-chatme-slide-next" : "animate-chatme-slide-prev";
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "min-h-dvh bg-[#F5F8FC] flex flex-col",
+		className: "min-h-dvh lg:min-h-dvh h-dvh lg:h-auto bg-[#F5F8FC] flex flex-col overflow-hidden lg:overflow-visible",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-			className: "w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between gap-4",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatMeLogo, { size: 40 }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PWAInstallButton, {})]
+			className: "w-full max-w-6xl mx-auto px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2.5 sm:py-4 flex items-center justify-between gap-4 shrink-0 bg-white lg:bg-transparent border-b border-slate-100 lg:border-none",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatMeLogo, { size: 36 }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PWAInstallButton, { compact: true }), !isLast && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => goToStep(ONBOARDING_SLIDES.length - 1),
+					className: "min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer whitespace-nowrap",
+					children: "Skip"
+				})]
+			})]
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("main", {
-			className: "flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-8 flex items-center",
+			className: "flex-1 min-h-0 w-full max-w-6xl mx-auto lg:px-6 lg:py-6 flex flex-col lg:justify-center",
 			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "w-full grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-stretch",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-					className: "lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-6 sm:p-10 flex flex-col justify-between",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-xs font-semibold uppercase tracking-wider text-[#0E4DA4] mb-3",
-							children: "BiroBlue Edition"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-							className: "font-display text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight leading-tight text-balance mb-4",
-							children: "Crisp, reliable messaging built for fast and slow networks."
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-							className: "text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl mb-6 sm:mb-8",
-							children: "Sign in securely with your Google account. Your chats stay cached locally, queue automatically when data drops, and sync live the moment signal returns."
-						}),
-						authError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							role: "alert",
-							className: "mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 space-y-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: authError }), onGoogleRedirectSignIn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: onGoogleRedirectSignIn,
-								className: "text-xs font-semibold text-[#0E4DA4] underline cursor-pointer",
-								children: "Popup blocked on phone? Tap here to sign in via full-page redirect"
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex flex-col sm:flex-row items-stretch sm:items-center gap-3",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				className: "flex-1 min-h-0 lg:flex-none grid grid-cols-1 lg:grid-cols-12 lg:gap-8 lg:items-stretch bg-white lg:bg-transparent",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					onPointerDown: handlePointerDown,
+					onPointerUp: handlePointerUp,
+					className: "lg:col-span-6 px-4 pt-3 pb-2 lg:p-0 flex flex-col min-h-0 select-none touch-pan-y animate-chatme-fade-up",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex-1 min-h-[240px] lg:min-h-[540px] rounded-3xl lg:rounded-[32px] bg-gradient-to-br from-[#0E4DA4] via-[#0B428F] to-[#072B5E] p-5 sm:p-7 lg:p-8 shadow-lg shadow-[#0E4DA4]/15 flex flex-col justify-between overflow-hidden",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnboardingStage, {
+							slideId: slide.id,
+							direction
+						})
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+					"aria-label": "Welcome to ChatMe",
+					className: "lg:col-span-6 flex flex-col justify-between px-4 sm:px-6 pt-2 pb-4 lg:p-10 lg:bg-white lg:border lg:border-slate-200 lg:rounded-[32px] lg:shadow-xs shrink-0 lg:shrink",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: `space-y-2.5 lg:space-y-4 ${copyAnimClass}`,
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2 text-xs text-[#0E4DA4] font-semibold",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: slide.kicker }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-slate-400 font-medium tabular-nums",
+									children: [
+										step + 1,
+										" / ",
+										ONBOARDING_SLIDES.length
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+								className: "font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-900 tracking-[-0.01em] leading-tight text-balance",
+								children: slide.title
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl",
+								children: slide.description
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "hidden sm:flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs font-medium text-slate-600",
+								children: slide.highlights.map((item, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "inline-flex items-center gap-3",
+									children: [idx > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-slate-300",
+										"aria-hidden": "true",
+										children: "·"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item })]
+								}, item))
+							})
+						]
+					}, `copy-${slide.id}`), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-4 lg:mt-8 space-y-3.5 safe-pb lg:pb-0",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									role: "group",
+									"aria-label": "Onboarding steps",
+									className: "flex items-center gap-1.5",
+									children: ONBOARDING_SLIDES.map((s, idx) => {
+										const active = idx === step;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => goToStep(idx),
+											"aria-label": `Slide ${idx + 1} of ${ONBOARDING_SLIDES.length}: ${s.title}`,
+											"aria-current": active ? "step" : void 0,
+											className: "min-h-[36px] min-w-[24px] flex items-center justify-center cursor-pointer",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `block h-2 rounded-full transition-all duration-200 ${active ? "w-7 bg-[#0E4DA4]" : "w-2 bg-slate-300 hover:bg-slate-400"}` })
+										}, s.id);
+									})
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: handlePrev,
+										disabled: isFirst,
+										"aria-label": "Previous onboarding slide",
+										className: "min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-35 flex items-center justify-center transition-colors cursor-pointer",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronLeft, { className: "w-4 h-4" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: handleNext,
+										disabled: isLast,
+										"aria-label": "Next onboarding slide",
+										className: "min-h-[44px] px-3.5 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA] disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isLast ? "Ready" : "Next" }), !isLast && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, { className: "w-4 h-4" })]
+									})]
+								})]
+							}),
+							authError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								role: "alert",
+								className: "rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-800 space-y-2 animate-chatme-fade-up",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: authError }), onGoogleRedirectSignIn && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: onGoogleRedirectSignIn,
+									className: "text-xs font-semibold text-[#0E4DA4] underline cursor-pointer",
+									children: "Popup blocked on phone? Tap here to sign in via full-page redirect"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: onGoogleSignIn,
 								disabled: isSigningIn,
-								className: "inline-flex items-center justify-center gap-3 px-7 py-3.5 rounded-xl bg-[#0E4DA4] text-white font-semibold text-sm hover:bg-[#093575] disabled:opacity-60 transition-colors min-h-[48px] whitespace-nowrap cursor-pointer",
+								className: "w-full min-h-[52px] px-6 py-3.5 rounded-2xl bg-[#0E4DA4] text-white font-semibold text-sm hover:bg-[#093575] active:scale-[0.985] disabled:opacity-60 transition-all shadow-md shadow-[#0E4DA4]/20 inline-flex items-center justify-center gap-3 whitespace-nowrap cursor-pointer",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
 									className: "w-5 h-5 shrink-0",
 									viewBox: "0 0 24 24",
@@ -52761,91 +53202,13 @@ function SignInView({ onGoogleSignIn, onGoogleRedirectSignIn, isSigningIn, authE
 										fill: "#FFFFFF",
 										d: "M21.35 11.1h-9.17v2.98h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.63-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.8 4.18 14.7 3.25 12.18 3.25 7.21 3.25 3.18 7.29 3.18 12.25s4.03 9 9 9c5.19 0 8.64-3.65 8.64-8.79 0-.59-.06-1.04-.17-1.36z"
 									})
-								}), isSigningIn ? "Signing in with Google..." : "Continue with Google"]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isSigningIn ? "Signing in with Google..." : "Continue with Google" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-center text-xs text-slate-500",
+								children: "100% Firebase Google Sign-In · Built for fast & slow networks"
 							})
-						})
-					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "mt-10 pt-6 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Firebase Google Auth" }),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Offline Outbox Queue" }),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Live Delivery & Read Ticks" }),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								"aria-hidden": "true",
-								children: "·"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Installable on Android & iOS" })
 						]
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
-					className: "lg:col-span-5 bg-[#0E4DA4] text-white rounded-3xl p-8 sm:p-10 flex flex-col justify-between",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "flex items-center justify-between mb-8",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatMeLogo, {
-								size: 48,
-								inverted: true
-							})
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-							className: "font-display text-xl font-bold mb-6",
-							children: "Built for everyday reliability"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", {
-							className: "space-y-5 text-sm text-white/90",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
-									className: "flex items-start gap-3.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WifiOff, { className: "w-4 h-4 text-white" })
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-semibold text-white",
-										children: "Offline-First Queue"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-white/75 mt-0.5",
-										children: "Messages save locally right away and flush in order once your connection returns."
-									})] })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
-									className: "flex items-start gap-3.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-4 h-4 text-white" })
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-semibold text-white",
-										children: "Real-Time Ticks & Typing"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-white/75 mt-0.5",
-										children: "Instant sent, delivered, and BiroBlue read ticks paired with live typing indicators."
-									})] })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
-									className: "flex items-start gap-3.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smartphone, { className: "w-4 h-4 text-white" })
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "font-semibold text-white",
-										children: "Installable Mobile App"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-white/75 mt-0.5",
-										children: "Install straight to your phone home screen from Vercel with zero Play Store friction."
-									})] })]
-								})
-							]
-						})
-					] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "mt-8 pt-6 border-t border-white/15 text-xs text-white/75",
-						children: "100% Firebase Authentication · Real-Time Cloud Sync"
 					})]
 				})]
 			})
@@ -52979,30 +53342,6 @@ function validateSafeMediaUrl(url) {
 	const trimmed = url.trim();
 	if (trimmed.startsWith("data:image/") || trimmed.startsWith("data:audio/") || trimmed.startsWith("data:video/") || trimmed.startsWith("data:application/") || trimmed.startsWith("data:text/") || trimmed.startsWith("blob:") || trimmed.startsWith("https://")) return trimmed;
 	return null;
-}
-function summarizeIncomingMessageCounts(conversations) {
-	let totalUnread = 0;
-	let totalReceived = 0;
-	for (const conv of conversations) {
-		const unread = Math.max(0, Math.floor(conv.unreadCount || 0));
-		const received = Math.max(unread, Math.floor(conv.receivedCount || 0));
-		totalUnread += unread;
-		totalReceived += received;
-	}
-	return {
-		totalUnread,
-		totalReceived
-	};
-}
-function splitPayloadIntoChunks(payload, chunkSize = 45e4) {
-	if (!payload) return [];
-	const safeSize = Math.max(1024, chunkSize);
-	const chunks = [];
-	for (let i = 0; i < payload.length; i += safeSize) chunks.push(payload.slice(i, i + safeSize));
-	return chunks;
-}
-function reassemblePayloadChunks(chunks) {
-	return [...chunks].sort((a, b) => a.index - b.index).map((c) => c.chunkData).join("");
 }
 function getContactRelationship(targetUid, currentUid, contacts, requests) {
 	if (targetUid === currentUid) return "self";
@@ -53246,7 +53585,7 @@ function Sidebar({ user, discoverable: initialDiscoverable, activeTab, onChangeT
 				})
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex-1 overflow-y-auto",
+				className: "flex-1 overflow-y-auto animate-chatme-screen-in",
 				children: [
 					activeTab === "chats" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "divide-y divide-slate-100",
@@ -53790,7 +54129,7 @@ function Sidebar({ user, discoverable: initialDiscoverable, activeTab, onChangeT
 						]
 					})
 				]
-			}),
+			}, activeTab),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("nav", {
 				"aria-label": "Mobile navigation",
 				className: "md:hidden shrink-0 border-t border-slate-200 bg-white/95 backdrop-blur-xs safe-pb grid grid-cols-3",
@@ -53861,8 +54200,9 @@ function MessageTicks({ status }) {
 	});
 }
 // src/components/MediaMessageContent.tsx
-function MediaMessageContent({ message, isMine, attachmentStatus, onRequestHydrate }) {
+function MediaMessageContent({ message, isMine, attachmentStatus, attachmentError, onRequestHydrate }) {
 	const safeUrl = validateSafeMediaUrl(message.mediaDataUrl);
+	const hasError = attachmentStatus === "error" || Boolean(attachmentError);
 	const [lightboxOpen, setLightboxOpen] = (0, import_react.useState)(false);
 	const audioRef = (0, import_react.useRef)(null);
 	const [isPlaying, setIsPlaying] = (0, import_react.useState)(false);
@@ -53870,13 +54210,13 @@ function MediaMessageContent({ message, isMine, attachmentStatus, onRequestHydra
 	const [progress, setProgress] = (0, import_react.useState)(0);
 	const [currentSec, setCurrentSec] = (0, import_react.useState)(0);
 	(0, import_react.useEffect)(() => {
-		if (!safeUrl && message.attachmentId && onRequestHydrate && attachmentStatus !== "error") onRequestHydrate(message.conversationId, message.attachmentId, false);
+		if (!safeUrl && message.attachmentId && onRequestHydrate && !hasError) onRequestHydrate(message.conversationId, message.attachmentId, false);
 	}, [
 		safeUrl,
 		message.attachmentId,
 		message.conversationId,
 		onRequestHydrate,
-		attachmentStatus
+		hasError
 	]);
 	const toggleVoicePlay = () => {
 		const el = audioRef.current;
@@ -53903,11 +54243,11 @@ function MediaMessageContent({ message, isMine, attachmentStatus, onRequestHydra
 					referrerPolicy: "no-referrer",
 					className: "max-h-72 w-auto max-w-full object-contain bg-slate-100"
 				})
-			}) : attachmentStatus === "error" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			}) : hasError ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
 				onClick: () => message.attachmentId && onRequestHydrate?.(message.conversationId, message.attachmentId, true),
-				className: "h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-2 px-3 text-xs text-slate-600 hover:bg-slate-200/70 cursor-pointer",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 text-[#0E4DA4]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tap to load original photo" })]
+				className: "h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-2 px-3 text-center text-xs text-slate-600 hover:bg-slate-200/70 cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-4 h-4 text-[#0E4DA4]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: attachmentError || "Tap to load original photo" })]
 			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-[#0E4DA4] animate-pulse" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Loading full photo..." })]
@@ -54052,9 +54392,16 @@ function MediaMessageContent({ message, isMine, attachmentStatus, onRequestHydra
 	return null;
 }
 // src/lib/mediaCompression.ts
-var MAX_INLINE_DATA_URL_LENGTH = 45e4;
+var INLINE_ATTACHMENT_MAX_CHARS = 45e4;
 var MAX_IMAGE_BYTES = 0xa00000;
 var MAX_MEDIA_BYTES = 52e4;
+function splitDataUrlIntoChunks(dataUrl, chunkSize = INLINE_ATTACHMENT_MAX_CHARS) {
+	if (!dataUrl) return [];
+	const safeSize = Math.max(1024, chunkSize);
+	const chunks = [];
+	for (let i = 0; i < dataUrl.length; i += safeSize) chunks.push(dataUrl.slice(i, i + safeSize));
+	return chunks;
+}
 function estimateDataUrlBytes(dataUrl) {
 	const commaIdx = dataUrl.indexOf(",");
 	if (commaIdx === -1) return dataUrl.length;
@@ -54098,7 +54445,7 @@ function readVideoDuration(src) {
 * Preserves the exact original photo without resizing or compression loss.
 * Normalizes missing mobile MIME headers so <img> renders reliably across Android & iOS.
 */
-async function prepareImageFile(file) {
+async function prepareOriginalImageFile(file) {
 	if (file.size > MAX_IMAGE_BYTES) throw new Error(`Photo is ${(file.size / 1048576).toFixed(1)} MB. Uncompressed photos up to 10 MB are supported.`);
 	let dataUrl = await blobToDataUrl(file);
 	const resolvedMime = file.type && file.type.startsWith("image/") ? file.type : inferImageMimeFromName(file.name || "photo.jpg");
@@ -54177,7 +54524,7 @@ function renderHighlightedText(text, query) {
 		children: part
 	}, idx) : part);
 }
-function ChatThread({ currentUid, conversation, peerContact, messages, attachmentStatuses, isPeerTyping, isOffline, outboxCountForChat, jumpToMessageId, onClearJumpToMessage, onBack, onStartCall, onSendMessage, onEditMessage, onDeleteForMe, onDeleteForEveryone, onToggleReaction, onOpenForward, onRequestHydrateAttachment, onTypingChange, onFlushOutbox }) {
+function ChatThread({ currentUid, conversation, peerContact, messages, isPeerTyping, isOffline, outboxCountForChat, jumpToMessageId, onClearJumpToMessage, onBack, onSendMessage, onEditMessage, onDeleteForMe, onDeleteForEveryone, onToggleReaction, onOpenForward, onRequestHydrateAttachment, attachmentErrors = {}, onStartCall, onTypingChange, onFlushOutbox }) {
 	const [draft, setDraft] = (0, import_react.useState)("");
 	const [replyingTo, setReplyingTo] = (0, import_react.useState)(null);
 	const [editingMsg, setEditingMsg] = (0, import_react.useState)(null);
@@ -54222,18 +54569,6 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 		setSearchOpen(false);
 		setSearchText("");
 	}, [conversation?.id]);
-	(0, import_react.useEffect)(() => {
-		if (!activeActionMsgId && !attachMenuOpen) return;
-		const onKeyDown = (e) => {
-			if (e.key === "Escape") {
-				setActiveActionMsgId(null);
-				setConfirmDeleteMsgId(null);
-				setAttachMenuOpen(false);
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [activeActionMsgId, attachMenuOpen]);
 	(0, import_react.useEffect)(() => {
 		if (!jumpToMessageId) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
 	}, [
@@ -54298,7 +54633,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 					className: "text-sm text-slate-600 leading-relaxed",
-					children: "Select a chat on the left or open Contacts to see registered users, send contact requests, place voice or video calls, and share full-quality photos, voice notes, documents, and replies."
+					children: "Select a chat on the left or open Contacts to see registered users, send contact requests, start voice or video calls, and exchange original-quality photos, voice notes, documents, and replies."
 				})
 			]
 		})
@@ -54322,7 +54657,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 		setIsCompressing(true);
 		try {
 			let prepared;
-			if (kind === "IMAGE") prepared = await prepareImageFile(file);
+			if (kind === "IMAGE") prepared = await prepareOriginalImageFile(file);
 			else if (kind === "VIDEO") prepared = await prepareVideoFile(file);
 			else prepared = await prepareDocumentFile(file);
 			setStagedMedia(prepared);
@@ -54357,11 +54692,21 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 			streamRef.current = stream;
 			chunksRef.current = [];
-			const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : MediaRecorder.isTypeSupported("audio/aac") ? "audio/aac" : "";
-			const recorder = mimeType ? new MediaRecorder(stream, {
-				mimeType,
-				audioBitsPerSecond: 2e4
-			}) : new MediaRecorder(stream);
+			const mimeType = typeof MediaRecorder.isTypeSupported === "function" ? [
+				"audio/webm;codecs=opus",
+				"audio/webm",
+				"audio/mp4",
+				"audio/aac"
+			].find((m) => MediaRecorder.isTypeSupported(m)) || "" : "";
+			let recorder;
+			try {
+				recorder = mimeType ? new MediaRecorder(stream, {
+					mimeType,
+					audioBitsPerSecond: 24e3
+				}) : new MediaRecorder(stream);
+			} catch {
+				recorder = new MediaRecorder(stream);
+			}
 			recorder.ondataavailable = (evt) => {
 				if (evt.data.size > 0) chunksRef.current.push(evt.data);
 			};
@@ -54453,9 +54798,9 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 	};
 	const statusText = isPeerTyping ? "typing..." : formatPresenceText(peerContact?.online ?? false, peerContact?.lastSeenAt ?? null, "everyone");
 	const canSend = editingMsg ? Boolean(draft.trim()) : Boolean(draft.trim() || stagedMedia);
-	const activeActionMessage = activeActionMsgId ? visibleMessages.find((m) => m.id === activeActionMsgId) || null : null;
+	const stagedSavingsPct = stagedMedia && stagedMedia.originalBytes > stagedMedia.compressedBytes ? Math.round((stagedMedia.originalBytes - stagedMedia.compressedBytes) / stagedMedia.originalBytes * 100) : 0;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", {
-		className: "flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 relative",
+		className: "flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 relative animate-chatme-screen-in",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 				ref: imageInputRef,
@@ -54482,22 +54827,21 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 				onChange: (e) => void handleFileSelected(e, "DOCUMENT")
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-				className: "min-h-16 px-3 sm:px-4 safe-pt bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0",
+				className: "min-h-16 px-3 sm:px-4 pt-[env(safe-area-inset-top)] bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2 sm:gap-3 min-w-0",
+					className: "flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1",
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: onBack,
 							"aria-label": "Back to chats",
-							className: "md:hidden min-w-[40px] min-h-[40px] -ml-1 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0",
+							className: "md:hidden min-w-[44px] min-h-[44px] -ml-2 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-5 h-5" })
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
 							name: conversation.peerName,
 							photoUrl: conversation.peerPhotoUrl,
-							online: peerContact?.online,
-							size: "sm"
+							online: peerContact?.online
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "min-w-0",
@@ -54511,14 +54855,18 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 						})
 					]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-1 shrink-0",
+					className: "flex items-center gap-1 sm:gap-1.5 shrink-0",
 					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "hidden lg:inline text-xs text-slate-400 truncate max-w-[160px] mr-1",
+							children: conversation.peerEmail
+						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: () => onStartCall("AUDIO"),
 							"aria-label": `Voice call ${conversation.peerName}`,
 							title: "Voice call",
-							className: "min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl flex items-center justify-center text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer",
+							className: "min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-4 h-4" })
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -54526,7 +54874,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 							onClick: () => onStartCall("VIDEO"),
 							"aria-label": `Video call ${conversation.peerName}`,
 							title: "Video call",
-							className: "min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl flex items-center justify-center text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer",
+							className: "min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4" })
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -54537,14 +54885,14 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 							},
 							"aria-label": "Search in conversation",
 							title: "Search messages in this chat",
-							className: `min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${searchOpen ? "bg-[#EBF2FC] text-[#0E4DA4]" : "text-slate-600 hover:bg-slate-100"}`,
+							className: `min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer ${searchOpen ? "bg-[#EBF2FC] text-[#0E4DA4]" : "text-slate-600 hover:bg-slate-100"}`,
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-4 h-4" })
 						})
 					]
 				})]
 			}),
 			searchOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center gap-2 shrink-0",
+				className: "px-3 sm:px-4 py-2 bg-white border-b border-slate-200 flex items-center gap-1.5 sm:gap-2 shrink-0",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-4 h-4 text-slate-400 shrink-0" }),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
@@ -54557,7 +54905,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 							setActiveMatchIdx(0);
 						},
 						placeholder: "Find in conversation...",
-						className: "flex-1 min-w-0 h-9 px-2 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+						className: "flex-1 min-w-0 h-9 px-2 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
 					}),
 					searchText.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "text-xs text-slate-500 tabular-nums shrink-0",
@@ -54621,7 +54969,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 								children: ["Say hello to ", conversation.peerName]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 								className: "text-xs text-slate-500",
-								children: "Send text, full-resolution photos, voice notes, videos, documents, or start a voice/video call."
+								children: "Send text, original-quality photos, voice notes, videos, or documents — everything queues offline safely."
 							})]
 						})
 					}) : visibleMessages.map((msg) => {
@@ -54666,8 +55014,8 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 										}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [msg.type !== "TEXT" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MediaMessageContent, {
 											message: msg,
 											isMine,
-											attachmentStatus: msg.attachmentId ? attachmentStatuses[msg.attachmentId] : void 0,
-											onRequestHydrate: onRequestHydrateAttachment
+											onRequestHydrate: onRequestHydrateAttachment,
+											attachmentError: msg.attachmentId ? attachmentErrors[msg.attachmentId] : void 0
 										}), msg.body && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "text-sm leading-relaxed whitespace-pre-wrap break-words",
 											children: renderHighlightedText(msg.body, searchText)
@@ -54699,11 +55047,17 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 											setActionMenuPlacement(rect.top < 320 ? "down" : "up");
 											setActiveActionMsgId((cur) => cur === msg.id ? null : msg.id);
 										},
-										className: "min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-white border border-transparent hover:border-slate-200 transition-colors cursor-pointer",
+										className: "min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-white border border-transparent hover:border-slate-200 transition-colors cursor-pointer",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ellipsis, { className: "w-4 h-4" })
-									}), isMenuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									}), isMenuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "fixed inset-0 z-40 bg-slate-900/35 sm:hidden",
+										onClick: () => {
+											setActiveActionMsgId(null);
+											setConfirmDeleteMsgId(null);
+										}
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										role: "menu",
-										className: `hidden sm:block absolute ${actionMenuPlacement === "down" ? "top-10" : "bottom-10"} z-30 w-56 rounded-2xl bg-white border border-slate-200 shadow-lg p-2 space-y-1.5 ${isMine ? "right-0" : "left-0"}`,
+										className: `fixed inset-x-0 bottom-0 z-50 rounded-t-3xl bg-white border-t border-slate-200 shadow-2xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-2 animate-chatme-sheet-up sm:animate-none sm:pb-2 sm:p-2 sm:space-y-1.5 sm:rounded-2xl sm:border sm:shadow-lg sm:inset-auto sm:w-56 sm:absolute ${actionMenuPlacement === "down" ? "sm:top-10" : "sm:bottom-10"} ${isMine ? "sm:right-0" : "sm:left-0"}`,
 										children: [!isDeletedAll && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 												className: "flex items-center justify-between gap-1 px-1 pb-1.5 border-b border-slate-100",
@@ -54780,7 +55134,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 												children: "Delete for everyone"
 											})]
 										})]
-									})]
+									})] })]
 								})]
 							}), !isDeletedAll && reactionEntries.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "flex flex-wrap gap-1 mt-1 px-1",
@@ -54864,7 +55218,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 							children: stagedMedia.fileName
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 							className: "text-[11px] text-[#0E4DA4] tabular-nums",
-							children: [formatBytes(stagedMedia.compressedBytes), " · Original quality · Ready to send"]
+							children: [formatBytes(stagedMedia.compressedBytes), stagedMedia.type === "IMAGE" ? " · Original quality (uncompressed)" : stagedSavingsPct > 0 ? ` · Compressed from ${formatBytes(stagedMedia.originalBytes)} (${stagedSavingsPct}% saved)` : " · Ready to send"]
 						})]
 					})]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -54875,106 +55229,12 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
 				})]
 			}),
-			activeActionMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "sm:hidden fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-2xs flex items-end",
-				onClick: () => {
-					setActiveActionMsgId(null);
-					setConfirmDeleteMsgId(null);
-				},
-				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					role: "menu",
-					"aria-label": "Message actions",
-					onClick: (e) => e.stopPropagation(),
-					className: "w-full rounded-t-3xl bg-white border-t border-slate-200 p-4 safe-pb space-y-2 shadow-2xl",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "w-10 h-1 rounded-full bg-slate-300 mx-auto mb-2" }),
-						!activeActionMessage.deletedForEveryone && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "flex items-center justify-around gap-1 pb-2.5 border-b border-slate-100",
-								children: QUICK_REACTIONS.map((emoji) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									"aria-label": `React ${emoji}`,
-									onClick: () => {
-										setActiveActionMsgId(null);
-										onToggleReaction(activeActionMessage, emoji);
-									},
-									className: `w-11 h-11 rounded-xl flex items-center justify-center text-xl hover:bg-[#EBF2FC] cursor-pointer ${activeActionMessage.reactions?.[currentUid] === emoji ? "bg-[#EBF2FC]" : ""}`,
-									children: emoji
-								}, emoji))
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setActiveActionMsgId(null);
-									setEditingMsg(null);
-									setReplyingTo(makeReplySnapshot(activeActionMessage, activeActionMessage.senderId === currentUid ? "You" : conversation.peerName));
-								},
-								className: "w-full px-4 py-3 rounded-xl text-left text-sm font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-3 cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Reply, { className: "w-4 h-4 text-[#0E4DA4]" }), "Reply"]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setActiveActionMsgId(null);
-									onOpenForward(activeActionMessage);
-								},
-								className: "w-full px-4 py-3 rounded-xl text-left text-sm font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-3 cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: "w-4 h-4 text-[#0E4DA4]" }), "Forward"]
-							}),
-							activeActionMessage.senderId === currentUid && activeActionMessage.type === "TEXT" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								role: "menuitem",
-								onClick: () => {
-									setActiveActionMsgId(null);
-									setReplyingTo(null);
-									setStagedMedia(null);
-									setEditingMsg(activeActionMessage);
-									setDraft(activeActionMessage.body);
-								},
-								className: "w-full px-4 py-3 rounded-xl text-left text-sm font-medium text-slate-800 hover:bg-slate-50 flex items-center gap-3 cursor-pointer",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pencil, { className: "w-4 h-4 text-[#0E4DA4]" }), "Edit"]
-							})
-						] }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => {
-								setActiveActionMsgId(null);
-								setConfirmDeleteMsgId(null);
-								onDeleteForMe(activeActionMessage);
-							},
-							className: "w-full px-4 py-3 rounded-xl text-left text-sm font-semibold text-slate-700 hover:bg-slate-100 flex items-center gap-3 cursor-pointer",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-4 h-4 text-slate-500" }), "Delete for me"]
-						}),
-						activeActionMessage.senderId === currentUid && !activeActionMessage.deletedForEveryone && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => {
-								setActiveActionMsgId(null);
-								setConfirmDeleteMsgId(null);
-								onDeleteForEveryone(activeActionMessage);
-							},
-							className: "w-full px-4 py-3 rounded-xl text-left text-sm font-semibold text-red-700 hover:bg-red-50 flex items-center gap-3 cursor-pointer",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-4 h-4 text-red-600" }), "Delete for everyone"]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: () => {
-								setActiveActionMsgId(null);
-								setConfirmDeleteMsgId(null);
-							},
-							className: "w-full mt-1 px-4 py-3 rounded-xl bg-slate-100 text-center text-sm font-semibold text-slate-700 hover:bg-slate-200 cursor-pointer",
-							children: "Cancel"
-						})
-					]
-				})
-			}),
 			isRecording ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "px-4 py-3 safe-pb bg-white border-t border-slate-200 flex items-center justify-between gap-3 shrink-0",
+				className: "px-3 sm:px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-center justify-between gap-2 sm:gap-3 shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2.5",
+					className: "flex items-center gap-2.5 min-w-0",
 					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" }),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse shrink-0" }),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 							className: "text-sm font-semibold text-slate-900 tabular-nums",
 							children: ["Recording ", formatDurationSec(recordSeconds)]
@@ -54985,23 +55245,23 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 						})
 					]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2",
+					className: "flex items-center gap-2 shrink-0",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
 						onClick: cancelVoiceRecording,
-						className: "h-10 px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer",
+						className: "h-10 px-3 sm:px-3.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer",
 						children: "Cancel"
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: () => void stopAndSendVoice(),
 						"aria-label": "Stop and send voice note",
-						className: "h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] cursor-pointer",
+						className: "h-10 px-3.5 sm:px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#093575] cursor-pointer",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Square, { className: "w-3.5 h-3.5 fill-current" }), "Send Voice"]
 					})]
 				})]
 			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 				onSubmit: handleSubmit,
-				className: "px-3 sm:px-4 py-3 safe-pb bg-white border-t border-slate-200 flex items-center gap-2 shrink-0 relative",
+				className: "px-3 sm:px-4 py-2.5 sm:py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-center gap-2 shrink-0 relative",
 				children: [
 					!editingMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "relative shrink-0",
@@ -55022,7 +55282,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 									role: "menuitem",
 									onClick: () => imageInputRef.current?.click(),
 									className: "w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] hover:text-[#0E4DA4] flex items-center gap-2.5 cursor-pointer",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-[#0E4DA4]" }), "Photo (full quality)"]
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-[#0E4DA4]" }), "Photo (original quality)"]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -55046,9 +55306,9 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 						"aria-label": "Message input",
 						value: draft,
 						onChange: (e) => handleDraftChange(e.target.value),
-						placeholder: isCompressing ? "Preparing photo..." : stagedMedia ? "Add a caption (optional)..." : editingMsg ? "Update your message..." : "Type a message...",
+						placeholder: isCompressing ? "Preparing media..." : stagedMedia ? "Add a caption (optional)..." : editingMsg ? "Update your message..." : "Type a message...",
 						maxLength: 4e3,
-						className: "flex-1 min-w-0 h-11 px-4 rounded-xl bg-[#F5F8FC] border border-slate-200 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+						className: "flex-1 min-w-0 h-11 px-3.5 sm:px-4 rounded-xl bg-[#F5F8FC] border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
 					}),
 					!canSend && !editingMsg ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
@@ -55072,7 +55332,7 @@ function ChatThread({ currentUid, conversation, peerContact, messages, attachmen
 				]
 			})
 		]
-	});
+	}, conversation.id);
 }
 // src/components/MobileApkModal.tsx
 var STEPS = [
@@ -55297,7 +55557,7 @@ function ForwardModal({ message, conversations, contacts, onClose, onConfirmForw
 								value: filter,
 								onChange: (e) => setFilter(e.target.value),
 								placeholder: "Search contacts or chats...",
-								className: "w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+								className: "w-full h-10 pl-10 pr-3 rounded-xl bg-[#F5F8FC] border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
 							})
 						]
 					})
@@ -55364,197 +55624,233 @@ function ForwardModal({ message, conversations, contacts, onClose, onConfirmForw
 	});
 }
 // src/components/CallOverlay.tsx
-function CallOverlay({ call, currentUid, localStream, remoteStream, connectionState, callError, isMuted, isCameraOff, onAccept, onDecline, onEnd, onToggleMute, onToggleCamera, onSwitchCamera, onDismissError }) {
+function CallOverlay({ call, currentUid, localStream, remoteStream, mediaState, isMuted, isCameraOff, callError, onAccept, onDecline, onEnd, onToggleMute, onToggleCamera, onDismissError }) {
 	const [minimized, setMinimized] = (0, import_react.useState)(false);
 	const [elapsedSec, setElapsedSec] = (0, import_react.useState)(0);
-	const localVideoRef = (0, import_react.useRef)(null);
+	const [hasRemoteVideo, setHasRemoteVideo] = (0, import_react.useState)(false);
+	const [autoplayBlocked, setAutoplayBlocked] = (0, import_react.useState)(false);
 	const remoteVideoRef = (0, import_react.useRef)(null);
 	const remoteAudioRef = (0, import_react.useRef)(null);
+	const localVideoRef = (0, import_react.useRef)(null);
+	const isCaller = call ? call.callerUid === currentUid : false;
+	const peerName = call ? isCaller ? call.calleeName : call.callerName : "";
+	const peerPhoto = call ? isCaller ? call.calleePhotoUrl : call.callerPhotoUrl : "";
+	const isIncomingRinging = Boolean(call && !isCaller && call.status === "RINGING");
+	const isSignalingConnected = Boolean(call && call.status === "CONNECTED");
+	const isMediaConnected = isSignalingConnected && mediaState === "connected";
+	const isVideo = call?.callType === "VIDEO";
+	const useVideoElementForPlayback = Boolean(isVideo && !minimized);
 	(0, import_react.useEffect)(() => {
-		if (!call) {
-			setMinimized(false);
-			setElapsedSec(0);
-		}
+		setMinimized(false);
+		setElapsedSec(0);
+		setAutoplayBlocked(false);
+		setHasRemoteVideo(false);
 	}, [call?.id]);
 	(0, import_react.useEffect)(() => {
-		if (localVideoRef.current && localStream) localVideoRef.current.srcObject = localStream;
+		if (!isMediaConnected) return;
+		const start = Date.now();
+		const timer = setInterval(() => {
+			setElapsedSec(Math.floor((Date.now() - start) / 1e3));
+		}, 1e3);
+		return () => clearInterval(timer);
+	}, [isMediaConnected, call?.id]);
+	(0, import_react.useEffect)(() => {
+		if (!remoteStream) {
+			setHasRemoteVideo(false);
+			return;
+		}
+		const syncTrackFlags = () => {
+			const videoTracks = remoteStream.getVideoTracks().filter((t) => t.readyState === "live");
+			setHasRemoteVideo(videoTracks.length > 0);
+		};
+		syncTrackFlags();
+		remoteStream.addEventListener("addtrack", syncTrackFlags);
+		remoteStream.addEventListener("removetrack", syncTrackFlags);
+		return () => {
+			remoteStream.removeEventListener("addtrack", syncTrackFlags);
+			remoteStream.removeEventListener("removetrack", syncTrackFlags);
+		};
+	}, [remoteStream]);
+	(0, import_react.useEffect)(() => {
+		const targetEl = useVideoElementForPlayback ? remoteVideoRef.current : remoteAudioRef.current;
+		if (useVideoElementForPlayback && remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+		if (!useVideoElementForPlayback && remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+		if (!targetEl) return;
+		targetEl.srcObject = remoteStream;
+		targetEl.muted = false;
+		targetEl.volume = 1;
+		if (remoteStream && remoteStream.getTracks().length > 0) targetEl.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
+	}, [
+		remoteStream,
+		useVideoElementForPlayback,
+		minimized,
+		call?.status,
+		hasRemoteVideo
+	]);
+	(0, import_react.useEffect)(() => {
+		if (localVideoRef.current) {
+			localVideoRef.current.srcObject = localStream;
+			if (localStream) localVideoRef.current.play().catch(() => void 0);
+		}
 	}, [
 		localStream,
 		minimized,
-		call?.id
+		call?.status,
+		isCameraOff
 	]);
-	(0, import_react.useEffect)(() => {
-		if (remoteVideoRef.current && remoteStream) remoteVideoRef.current.srcObject = remoteStream;
-		if (remoteAudioRef.current && remoteStream) {
-			remoteAudioRef.current.srcObject = remoteStream;
-			remoteAudioRef.current.play().catch(() => void 0);
-		}
-	}, [
-		remoteStream,
-		minimized,
-		call?.id
-	]);
-	(0, import_react.useEffect)(() => {
-		if (!call || call.status !== "ACCEPTED") {
-			setElapsedSec(0);
-			return;
-		}
-		const timer = setInterval(() => {
-			setElapsedSec((prev) => prev + 1);
-		}, 1e3);
-		return () => clearInterval(timer);
-	}, [call?.id, call?.status]);
+	const handleManualUnmutePlayback = () => {
+		const targetEl = useVideoElementForPlayback ? remoteVideoRef.current : remoteAudioRef.current;
+		if (!targetEl) return;
+		targetEl.muted = false;
+		targetEl.volume = 1;
+		targetEl.play().then(() => setAutoplayBlocked(false)).catch(() => void 0);
+	};
 	if (!call && !callError) return null;
 	if (!call && callError) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		role: "alert",
-		className: "fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-md rounded-2xl bg-red-600 text-white px-4 py-3 shadow-xl flex items-center justify-between gap-3",
-		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+		className: "fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md rounded-2xl bg-red-600 text-white px-4 py-3 shadow-xl flex items-center justify-between gap-3",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 			className: "text-xs sm:text-sm font-medium",
 			children: callError
 		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 			type: "button",
 			onClick: onDismissError,
-			className: "px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer shrink-0",
-			children: "Dismiss"
+			className: "px-2.5 py-1 rounded-lg bg-white/20 text-xs font-semibold hover:bg-white/30 cursor-pointer shrink-0",
+			children: "OK"
 		})]
 	});
 	if (!call) return null;
-	const isCaller = call.callerUid === currentUid;
-	const peerName = isCaller ? call.calleeName : call.callerName;
-	const peerPhoto = isCaller ? call.calleePhotoUrl : call.callerPhotoUrl;
-	const isIncomingRinging = !isCaller && call.status === "RINGING";
-	const isVideo = call.mode === "VIDEO";
-	const hasRemoteVideo = Boolean(remoteStream && remoteStream.getVideoTracks().some((t) => t.enabled && t.readyState === "live"));
-	if (minimized && call.status === "ACCEPTED") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
-		ref: remoteAudioRef,
-		autoPlay: true,
-		playsInline: true
-	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "fixed top-3 right-3 z-50 bg-[#0E4DA4] text-white rounded-2xl shadow-xl border border-white/20 px-3.5 py-2.5 flex items-center gap-3 max-w-[calc(100vw-1.5rem)]",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
-				name: peerName,
-				photoUrl: peerPhoto,
-				size: "sm",
-				online: true
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "min-w-0",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-					className: "text-xs font-bold truncate",
-					children: peerName
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-					className: "text-[11px] text-white/80 tabular-nums",
-					children: [
-						isVideo ? "Video" : "Voice",
-						" · ",
-						formatDurationSec(elapsedSec)
-					]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex items-center gap-1.5 shrink-0",
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: onToggleMute,
-						"aria-label": isMuted ? "Unmute microphone" : "Mute microphone",
-						className: "w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer",
-						children: isMuted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-4 h-4" })
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: () => setMinimized(false),
-						"aria-label": "Expand call",
-						className: "w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Maximize2, { className: "w-4 h-4" })
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-						type: "button",
-						onClick: onEnd,
-						"aria-label": "End call",
-						className: "w-9 h-9 rounded-xl bg-red-600 hover:bg-red-700 flex items-center justify-center cursor-pointer",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneOff, { className: "w-4 h-4" })
-					})
-				]
-			})
-		]
-	})] });
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		role: "dialog",
-		"aria-modal": "true",
-		"aria-label": `${isVideo ? "Video" : "Voice"} call with ${peerName}`,
-		className: "fixed inset-0 z-50 bg-slate-950 text-white flex flex-col justify-between overflow-hidden",
+	if (minimized && !isIncomingRinging) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "fixed top-3 right-3 left-3 sm:left-auto z-50 sm:w-80 rounded-2xl bg-[#0E4DA4] text-white px-4 py-2.5 shadow-xl flex items-center justify-between gap-3 border border-white/15",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
 				ref: remoteAudioRef,
 				autoPlay: true,
 				playsInline: true
 			}),
-			isVideo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "absolute inset-0 bg-slate-950",
-				children: [hasRemoteVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2.5 min-w-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
+					name: peerName,
+					photoUrl: peerPhoto,
+					size: "sm",
+					online: true
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-xs font-bold truncate",
+						children: peerName
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[11px] text-white/80 tabular-nums",
+						children: isMediaConnected ? formatDurationSec(elapsedSec) : isSignalingConnected ? "Connecting audio..." : "Calling..."
+					})]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-1.5 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => setMinimized(false),
+					"aria-label": "Expand call",
+					className: "min-w-[36px] min-h-[36px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Maximize2, { className: "w-4 h-4" })
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: onEnd,
+					"aria-label": "End call",
+					className: "min-w-[36px] min-h-[36px] rounded-xl bg-red-600 hover:bg-red-700 flex items-center justify-center cursor-pointer",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneOff, { className: "w-4 h-4" })
+				})]
+			})
+		]
+	});
+	const statusLabel = isIncomingRinging ? isVideo ? "Incoming video call..." : "Incoming voice call..." : call.status === "RINGING" ? "Ringing..." : call.status === "CONNECTED" ? mediaState === "connected" ? formatDurationSec(elapsedSec) : mediaState === "reconnecting" ? "Reconnecting audio & video..." : mediaState === "failed" ? "Connection blocked by network" : "Connecting audio & video..." : call.status === "DECLINED" ? "Call declined" : call.status === "MISSED" ? "No answer" : "Call ended";
+	const showRemoteVideoFullscreen = Boolean(useVideoElementForPlayback && isSignalingConnected && hasRemoteVideo);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		role: "dialog",
+		"aria-modal": "true",
+		"aria-label": `${isVideo ? "Video" : "Voice"} call with ${peerName}`,
+		className: "fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center sm:p-4",
+		children: [!useVideoElementForPlayback && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
+			ref: remoteAudioRef,
+			autoPlay: true,
+			playsInline: true
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "relative w-full h-full sm:h-[580px] sm:max-w-md bg-gradient-to-b from-[#0E4DA4] to-[#072B5E] text-white sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col justify-between p-5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]",
+			children: [
+				useVideoElementForPlayback && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 					ref: remoteVideoRef,
 					autoPlay: true,
 					playsInline: true,
-					className: "w-full h-full object-cover"
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-[#0A3572] to-slate-950" }), localStream && !isCameraOff && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+					className: `absolute inset-0 w-full h-full object-cover z-0 transition-opacity duration-300 ${showRemoteVideoFullscreen ? "opacity-100" : "opacity-0 pointer-events-none"}`
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "relative z-10 flex items-center justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3 py-1 rounded-full bg-black/30 backdrop-blur-xs text-xs font-semibold inline-flex items-center gap-1.5",
+						children: [isVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isVideo ? "ChatMe Video" : "ChatMe Voice" })]
+					}), !isIncomingRinging && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setMinimized(true),
+						"aria-label": "Minimize call",
+						className: "min-w-[40px] min-h-[40px] rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Minimize2, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: `relative z-10 flex flex-col items-center text-center my-auto px-4 ${showRemoteVideoFullscreen ? "bg-black/35 rounded-2xl py-2.5 px-4 backdrop-blur-xs self-center mt-2 mb-auto" : ""}`,
+					children: [
+						!showRemoteVideoFullscreen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative mb-5",
+							children: [call.status === "RINGING" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute -inset-3 rounded-full border-2 border-white/40 animate-ping" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-24 h-24 rounded-full bg-white/15 border-2 border-white/30 flex items-center justify-center overflow-hidden",
+								children: peerPhoto ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									src: peerPhoto,
+									alt: peerName,
+									referrerPolicy: "no-referrer",
+									className: "w-full h-full object-cover"
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
+									name: peerName,
+									size: "lg"
+								})
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+							className: "font-display text-2xl font-bold tracking-tight",
+							children: peerName
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-sm text-white/85 mt-1 tabular-nums",
+							children: statusLabel
+						}),
+						autoplayBlocked && isSignalingConnected && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: handleManualUnmutePlayback,
+							className: "mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-semibold shadow-lg cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-4 h-4" }), "Tap to enable call audio"]
+						}),
+						callError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "mt-3 text-xs bg-red-600/90 text-white px-3 py-1.5 rounded-xl max-w-xs",
+							children: callError
+						})
+					]
+				}),
+				isVideo && localStream && !isCameraOff && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 					ref: localVideoRef,
-					autoPlay: true,
 					muted: true,
+					autoPlay: true,
 					playsInline: true,
-					className: "absolute bottom-28 right-4 w-28 sm:w-36 aspect-[3/4] rounded-2xl object-cover border-2 border-white/30 shadow-2xl bg-slate-900"
-				})]
-			}),
-			!isVideo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-gradient-to-b from-[#0E4DA4] via-[#093575] to-slate-950 pointer-events-none" }),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative z-10 px-4 sm:px-6 safe-pt pt-4 flex items-center justify-between gap-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2 text-xs font-semibold text-white/85 bg-black/25 backdrop-blur-xs px-3 py-1.5 rounded-full",
-					children: [isVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isVideo ? "ChatMe Video Call" : "ChatMe Voice Call" })]
-				}), call.status === "ACCEPTED" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: () => setMinimized(true),
-					"aria-label": "Minimize call",
-					className: "min-w-[44px] min-h-[44px] rounded-xl bg-black/25 hover:bg-black/40 flex items-center justify-center cursor-pointer",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Minimize2, { className: "w-5 h-5" })
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center pointer-events-none",
-				children: [
-					(!isVideo || !hasRemoteVideo) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative mb-5",
-						children: [call.status === "RINGING" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute -inset-3 rounded-full bg-white/20 animate-ping" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
-							name: peerName,
-							photoUrl: peerPhoto,
-							size: "lg"
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-						className: "font-display text-2xl sm:text-3xl font-bold tracking-tight",
-						children: peerName
-					})] }),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "mt-2 text-sm font-medium text-white/85 bg-black/20 px-3.5 py-1 rounded-full",
-						children: call.status === "RINGING" ? isIncomingRinging ? `Incoming ${isVideo ? "video" : "voice"} call...` : "Ringing..." : connectionState === "connected" || connectionState === "completed" ? formatDurationSec(elapsedSec) : connectionState === "failed" ? "Connection failed — check network" : `Connecting (${formatDurationSec(elapsedSec)})...`
-					}),
-					callError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-						className: "mt-3 text-xs text-red-200 bg-red-950/70 px-3.5 py-2 rounded-xl max-w-xs",
-						children: callError
-					})
-				]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "relative z-10 px-6 pb-8 safe-pb",
-				children: isIncomingRinging ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "max-w-xs mx-auto flex items-center justify-around gap-6",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					className: "absolute bottom-28 right-4 z-20 w-24 h-36 sm:w-28 sm:h-40 rounded-2xl object-cover border-2 border-white/50 shadow-lg bg-slate-900 -scale-x-100"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "relative z-10 flex items-center justify-center gap-4 pt-4",
+					children: isIncomingRinging ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: onDecline,
 						"aria-label": "Decline call",
-						className: "flex flex-col items-center gap-2 cursor-pointer group",
+						className: "flex flex-col items-center gap-1.5 cursor-pointer",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "w-16 h-16 rounded-full bg-red-600 group-hover:bg-red-700 flex items-center justify-center shadow-lg transition-colors",
+							className: "w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center shadow-lg transition-colors",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneOff, { className: "w-7 h-7" })
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "text-xs font-semibold text-white/90",
@@ -55563,51 +55859,158 @@ function CallOverlay({ call, currentUid, localStream, remoteStream, connectionSt
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: onAccept,
-						"aria-label": "Answer call",
-						className: "flex flex-col items-center gap-2 cursor-pointer group",
+						"aria-label": "Accept call",
+						className: "flex flex-col items-center gap-1.5 cursor-pointer",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "w-16 h-16 rounded-full bg-emerald-500 group-hover:bg-emerald-600 flex items-center justify-center shadow-lg animate-pulse transition-colors",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneIncoming, { className: "w-7 h-7" })
+							className: "w-16 h-16 rounded-full bg-emerald-500 hover:bg-emerald-600 flex items-center justify-center shadow-lg animate-pulse transition-colors",
+							children: isVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-7 h-7" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-7 h-7" })
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "text-xs font-semibold text-white/90",
 							children: "Answer"
 						})]
-					})]
-				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "max-w-md mx-auto bg-black/35 backdrop-blur-md border border-white/15 rounded-3xl px-4 py-3.5 flex items-center justify-around gap-2",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: onToggleMute,
 							"aria-label": isMuted ? "Unmute microphone" : "Mute microphone",
-							className: `min-w-[52px] min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${isMuted ? "bg-white text-slate-900" : "bg-white/15 hover:bg-white/25 text-white"}`,
-							children: [isMuted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isMuted ? "Muted" : "Mute" })]
+							className: `w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${isMuted ? "bg-white text-[#0E4DA4]" : "bg-white/20 hover:bg-white/30 text-white"}`,
+							children: isMuted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-6 h-6" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-6 h-6" })
 						}),
-						isVideo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						isVideo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: onToggleCamera,
 							"aria-label": isCameraOff ? "Turn camera on" : "Turn camera off",
-							className: `min-w-[52px] min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${isCameraOff ? "bg-white text-slate-900" : "bg-white/15 hover:bg-white/25 text-white"}`,
-							children: [isCameraOff ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CameraOff, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isCameraOff ? "Cam Off" : "Camera" })]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: onSwitchCamera,
-							"aria-label": "Switch camera",
-							className: "min-w-[52px] min-h-[52px] rounded-2xl bg-white/15 hover:bg-white/25 text-white flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition-colors",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Flip" })]
-						})] }),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							className: `w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${isCameraOff ? "bg-white text-[#0E4DA4]" : "bg-white/20 hover:bg-white/30 text-white"}`,
+							children: isCameraOff ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-6 h-6" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-6 h-6" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: onEnd,
 							"aria-label": "End call",
-							className: "min-w-[60px] min-h-[52px] px-4 rounded-2xl bg-red-600 hover:bg-red-700 text-white flex flex-col items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneOff, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "End" })]
+							className: "w-16 h-16 rounded-full bg-red-600 hover:bg-red-700 flex items-center justify-center shadow-lg transition-colors cursor-pointer",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneOff, { className: "w-7 h-7" })
 						})
-					]
+					] })
 				})
-			})
-		]
+			]
+		})]
 	});
+}
+// src/lib/soundEffects.ts
+var sharedAudioCtx = null;
+var ringtoneTimer = null;
+var ringbackTimer = null;
+function getAudioContext() {
+	if (typeof window === "undefined") return null;
+	const Ctx = window.AudioContext || window.webkitAudioContext;
+	if (!Ctx) return null;
+	if (!sharedAudioCtx) try {
+		sharedAudioCtx = new Ctx();
+	} catch {
+		return null;
+	}
+	return sharedAudioCtx;
+}
+function unlockAudio() {
+	const ctx = getAudioContext();
+	if (ctx && ctx.state === "suspended") ctx.resume().catch(() => void 0);
+}
+function playTone(freq, startOffsetSec, durationSec, peakGain = .08) {
+	const ctx = getAudioContext();
+	if (!ctx) return;
+	if (ctx.state === "suspended") ctx.resume().catch(() => void 0);
+	try {
+		const now = ctx.currentTime + startOffsetSec;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = "sine";
+		osc.frequency.setValueAtTime(freq, now);
+		gain.gain.setValueAtTime(1e-4, now);
+		gain.gain.exponentialRampToValueAtTime(peakGain, now + .015);
+		gain.gain.exponentialRampToValueAtTime(1e-4, now + durationSec);
+		osc.connect(gain);
+		gain.connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + durationSec + .02);
+	} catch {}
+}
+function playMessageSound() {
+	playTone(659.25, 0, .11, .08);
+	playTone(880, .09, .16, .07);
+}
+function playIncomingRingBurst() {
+	playTone(587.33, 0, .18, .1);
+	playTone(783.99, .16, .22, .1);
+	playTone(587.33, .45, .18, .09);
+	playTone(783.99, .61, .24, .09);
+}
+function startIncomingRingtone() {
+	stopRingtone();
+	playIncomingRingBurst();
+	ringtoneTimer = setInterval(playIncomingRingBurst, 2400);
+}
+function stopRingtone() {
+	if (ringtoneTimer) {
+		clearInterval(ringtoneTimer);
+		ringtoneTimer = null;
+	}
+}
+function playRingbackBurst() {
+	playTone(440, 0, .55, .045);
+	playTone(480, 0, .55, .035);
+}
+function startRingbackTone() {
+	stopRingbackTone();
+	playRingbackBurst();
+	ringbackTimer = setInterval(playRingbackBurst, 3e3);
+}
+function stopRingbackTone() {
+	if (ringbackTimer) {
+		clearInterval(ringbackTimer);
+		ringbackTimer = null;
+	}
+}
+// src/lib/notifications.ts
+async function showOutsideNotification(payload) {
+	if (typeof window === "undefined" || typeof Notification === "undefined") return false;
+	if (Notification.permission !== "granted") return false;
+	const options = {
+		body: payload.body,
+		icon: "/pwa-192x192.png",
+		badge: "/pwa-192x192.png",
+		tag: payload.tag || "chatme-alert",
+		renotify: true,
+		requireInteraction: Boolean(payload.requireInteraction),
+		data: payload.data || {},
+		...payload.vibrate ? { vibrate: payload.vibrate } : {}
+	};
+	if (typeof navigator !== "undefined" && "serviceWorker" in navigator) try {
+		const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((resolve) => setTimeout(() => resolve(null), 1e3))]);
+		if (reg && typeof reg.showNotification === "function") {
+			await reg.showNotification(payload.title, options);
+			return true;
+		}
+	} catch {}
+	try {
+		const notif = new Notification(payload.title, options);
+		notif.onclick = () => {
+			try {
+				window.focus();
+			} catch {}
+			notif.close();
+		};
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function requestOutsideNotificationPermission() {
+	if (typeof Notification === "undefined") return "unsupported";
+	try {
+		return await Notification.requestPermission();
+	} catch {
+		return Notification.permission;
+	}
 }
 // src/lib/demoSeed.ts
 var DEMO_USER = {
@@ -55806,197 +56209,20 @@ function buildInitialDemoState() {
 		}
 	};
 }
-// src/lib/soundNotifications.ts
-var sharedCtx = null;
-var ringInterval = null;
-function getAudioContext() {
-	if (typeof window === "undefined") return null;
-	const Ctor = window.AudioContext || window.webkitAudioContext;
-	if (!Ctor) return null;
-	if (!sharedCtx) sharedCtx = new Ctor();
-	if (sharedCtx.state === "suspended") sharedCtx.resume().catch(() => void 0);
-	return sharedCtx;
-}
-function unlockAudioEngine() {
-	const ctx = getAudioContext();
-	if (!ctx) return;
-	if (ctx.state === "suspended") ctx.resume().catch(() => void 0);
-}
-function safeVibrate(pattern) {
-	if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
-	const navWithActivation = navigator;
-	if (navWithActivation.userActivation && !navWithActivation.userActivation.hasBeenActive) return;
-	try {
-		navigator.vibrate(pattern);
-	} catch {}
-}
-function playMessageChime() {
-	try {
-		const ctx = getAudioContext();
-		if (!ctx) return;
-		const now = ctx.currentTime;
-		[880, 1174.66].forEach((freq, idx) => {
-			const osc = ctx.createOscillator();
-			const gain = ctx.createGain();
-			osc.type = "sine";
-			osc.frequency.setValueAtTime(freq, now + idx * .09);
-			gain.gain.setValueAtTime(1e-4, now + idx * .09);
-			gain.gain.exponentialRampToValueAtTime(.14, now + idx * .09 + .015);
-			gain.gain.exponentialRampToValueAtTime(1e-4, now + idx * .09 + .22);
-			osc.connect(gain);
-			gain.connect(ctx.destination);
-			osc.start(now + idx * .09);
-			osc.stop(now + idx * .09 + .24);
-		});
-		safeVibrate([70]);
-	} catch {}
-}
-function playSingleRingBurst() {
-	try {
-		const ctx = getAudioContext();
-		if (!ctx) return;
-		const now = ctx.currentTime;
-		[0, .26].forEach((offset) => {
-			const osc = ctx.createOscillator();
-			const gain = ctx.createGain();
-			osc.type = "triangle";
-			osc.frequency.setValueAtTime(659.25, now + offset);
-			osc.frequency.setValueAtTime(783.99, now + offset + .09);
-			gain.gain.setValueAtTime(1e-4, now + offset);
-			gain.gain.exponentialRampToValueAtTime(.16, now + offset + .02);
-			gain.gain.exponentialRampToValueAtTime(1e-4, now + offset + .2);
-			osc.connect(gain);
-			gain.connect(ctx.destination);
-			osc.start(now + offset);
-			osc.stop(now + offset + .22);
-		});
-		safeVibrate([
-			180,
-			100,
-			180
-		]);
-	} catch {}
-}
-function startRingtoneLoop() {
-	stopRingtoneLoop();
-	playSingleRingBurst();
-	ringInterval = setInterval(() => {
-		playSingleRingBurst();
-	}, 2200);
-}
-function stopRingtoneLoop() {
-	const wasRinging = ringInterval !== null;
-	if (ringInterval) {
-		clearInterval(ringInterval);
-		ringInterval = null;
-	}
-	if (wasRinging) safeVibrate(0);
-}
-// src/lib/localMediaStore.ts
-var DB_NAME = "chatme_media_store_v1";
-var STORE_NAME = "media_blobs";
-function openMediaDb() {
-	return new Promise((resolve, reject) => {
-		if (typeof indexedDB === "undefined") {
-			reject(/* @__PURE__ */ new Error("IndexedDB unavailable"));
-			return;
-		}
-		const req = indexedDB.open(DB_NAME, 1);
-		req.onupgradeneeded = () => {
-			const db = req.result;
-			if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
-		};
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("Failed opening IndexedDB"));
-	});
-}
-async function saveQueuedMediaBlob(key, dataUrl) {
-	try {
-		const db = await openMediaDb();
-		await new Promise((resolve, reject) => {
-			const tx = db.transaction(STORE_NAME, "readwrite");
-			tx.objectStore(STORE_NAME).put(dataUrl, key);
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	} catch {}
-}
-async function loadQueuedMediaBlob(key) {
-	try {
-		const db = await openMediaDb();
-		const val = await new Promise((resolve, reject) => {
-			const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(key);
-			req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : null);
-			req.onerror = () => reject(req.error);
-		});
-		db.close();
-		return val;
-	} catch {
-		return null;
-	}
-}
-async function deleteQueuedMediaBlob(key) {
-	try {
-		const db = await openMediaDb();
-		await new Promise((resolve, reject) => {
-			const tx = db.transaction(STORE_NAME, "readwrite");
-			tx.objectStore(STORE_NAME).delete(key);
-			tx.oncomplete = () => resolve();
-			tx.onerror = () => reject(tx.error);
-		});
-		db.close();
-	} catch {}
-}
-// src/lib/webrtcCall.ts
-var CALL_ICE_SERVERS = [
-	{ urls: "stun:stun.l.google.com:19302" },
-	{ urls: "stun:stun1.l.google.com:19302" },
-	{ urls: "stun:stun2.l.google.com:19302" },
-	{ urls: "stun:stun3.l.google.com:19302" }
-];
-async function acquireCallMediaStream(mode) {
-	if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) throw new Error("Voice and video calls require a browser supporting microphone/camera access over HTTPS.");
-	if (mode === "VIDEO") try {
-		return await navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true
-			},
-			video: {
-				facingMode: "user",
-				width: { ideal: 640 },
-				height: { ideal: 480 }
-			}
-		});
-	} catch {
-		return await navigator.mediaDevices.getUserMedia({
-			audio: {
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true
-			},
-			video: false
-		});
-	}
-	return await navigator.mediaDevices.getUserMedia({
-		audio: {
-			echoCancellation: true,
-			noiseSuppression: true,
-			autoGainControl: true
-		},
-		video: false
-	});
-}
-function createCallPeerConnection() {
-	if (typeof RTCPeerConnection === "undefined") throw new Error("WebRTC calling is not supported on this browser.");
-	return new RTCPeerConnection({ iceServers: CALL_ICE_SERVERS });
-}
 // src/App.tsx
 var DEMO_STORAGE_KEY = "chatme_demo_workspace_v2";
 var OUTBOX_STORAGE_PREFIX = "chatme_outbox_v2_";
-var SOUND_PREF_KEY = "chatme_sound_enabled_v1";
+var SOUND_STORAGE_KEY = "chatme_sound_enabled_v1";
+var DEFAULT_RTC_CONFIG = {
+	iceCandidatePoolSize: 4,
+	iceServers: [{ urls: [
+		"stun:stun.l.google.com:19302",
+		"stun:stun1.l.google.com:19302",
+		"stun:stun2.l.google.com:19302",
+		"stun:stun3.l.google.com:19302",
+		"stun:stun4.l.google.com:19302"
+	] }]
+};
 function tsToIso(val) {
 	if (!val) return (/* @__PURE__ */ new Date()).toISOString();
 	if (typeof val === "string") return val;
@@ -56015,6 +56241,50 @@ function getOrCreateDeviceId() {
 		return "webdev_ephemeral";
 	}
 }
+function mapAuthErrorMessage(err) {
+	switch (typeof err === "object" && err !== null && "code" in err ? String(err.code || "") : "") {
+		case "auth/popup-closed-by-user":
+		case "auth/cancelled-popup-request": return "Google Sign-In was canceled. Tap \"Continue with Google\" to try again.";
+		case "auth/popup-blocked": return "Popup was blocked by your browser. Redirecting to Google Sign-In...";
+		case "auth/network-request-failed": return "Network error while signing in. Check your internet connection and retry.";
+		case "auth/unauthorized-domain": {
+			const host = typeof window !== "undefined" ? window.location.hostname : "";
+			return host ? `Domain "${host}" is not authorized in Firebase Auth settings. Add it under Authentication → Settings → Authorized domains.` : "This domain is not authorized in Firebase Auth settings.";
+		}
+		default: return err instanceof Error ? err.message : "Google Sign-In failed.";
+	}
+}
+function mapFirestoreDocToMessage(docId, convId, data, attachmentCache) {
+	const attachmentId = data.attachmentId ? String(data.attachmentId) : void 0;
+	const cachedDataUrl = attachmentId ? attachmentCache[attachmentId] : void 0;
+	return {
+		id: docId,
+		clientMsgId: String(data.clientMsgId || docId),
+		conversationId: String(data.conversationId || convId),
+		senderId: String(data.senderId),
+		senderDeviceId: String(data.senderDeviceId || "web"),
+		type: data.type || "TEXT",
+		body: String(data.body || ""),
+		attachmentId,
+		mediaName: data.mediaName ? String(data.mediaName) : void 0,
+		mediaMime: data.mediaMime ? String(data.mediaMime) : void 0,
+		mediaSize: typeof data.mediaSize === "number" ? data.mediaSize : void 0,
+		mediaOriginalSize: typeof data.mediaOriginalSize === "number" ? data.mediaOriginalSize : void 0,
+		mediaDurationSec: typeof data.mediaDurationSec === "number" ? data.mediaDurationSec : void 0,
+		mediaDataUrl: cachedDataUrl,
+		replyTo: data.replyTo ? data.replyTo : void 0,
+		forwarded: Boolean(data.forwarded),
+		reactions: data.reactions && typeof data.reactions === "object" ? data.reactions : void 0,
+		editedAt: data.editedAt ? tsToIso(data.editedAt) : void 0,
+		deletedFor: Array.isArray(data.deletedFor) ? data.deletedFor : void 0,
+		deletedForEveryone: Boolean(data.deletedForEveryone),
+		encryptionVersion: 0,
+		status: data.status || "SENT",
+		createdAt: tsToIso(data.createdAt),
+		deliveredAt: data.deliveredAt ? tsToIso(data.deliveredAt) : void 0,
+		readAt: data.readAt ? tsToIso(data.readAt) : void 0
+	};
+}
 function ChatMeWorkspace() {
 	const [authReady, setAuthReady] = (0, import_react.useState)(false);
 	const [fbUser, setFbUser] = (0, import_react.useState)(null);
@@ -56032,7 +56302,7 @@ function ChatMeWorkspace() {
 	const [conversations, setConversations] = (0, import_react.useState)([]);
 	const [messagesByConv, setMessagesByConv] = (0, import_react.useState)({});
 	const [outboxQueue, setOutboxQueue] = (0, import_react.useState)([]);
-	const [attachmentStatuses, setAttachmentStatuses] = (0, import_react.useState)({});
+	const [attachmentErrors, setAttachmentErrors] = (0, import_react.useState)({});
 	const [activeTab, setActiveTab] = (0, import_react.useState)("chats");
 	const [activeConvId, setActiveConvId] = (0, import_react.useState)(null);
 	const [jumpToMessageId, setJumpToMessageId] = (0, import_react.useState)(null);
@@ -56043,50 +56313,44 @@ function ChatMeWorkspace() {
 	const [pushEnabled, setPushEnabled] = (0, import_react.useState)(typeof Notification !== "undefined" && Notification.permission === "granted");
 	const [soundEnabled, setSoundEnabled] = (0, import_react.useState)(() => {
 		try {
-			return localStorage.getItem(SOUND_PREF_KEY) !== "0";
+			return localStorage.getItem(SOUND_STORAGE_KEY) !== "false";
 		} catch {
 			return true;
 		}
 	});
-	const [incomingToast, setIncomingToast] = (0, import_react.useState)(null);
 	const [mobileModalOpen, setMobileModalOpen] = (0, import_react.useState)(false);
 	const [activeCall, setActiveCall] = (0, import_react.useState)(null);
 	const [localStream, setLocalStream] = (0, import_react.useState)(null);
 	const [remoteStream, setRemoteStream] = (0, import_react.useState)(null);
-	const [callConnState, setCallConnState] = (0, import_react.useState)("idle");
-	const [callError, setCallError] = (0, import_react.useState)(null);
-	const [isCallMuted, setIsCallMuted] = (0, import_react.useState)(false);
+	const [callMediaState, setCallMediaState] = (0, import_react.useState)("idle");
+	const [isMuted, setIsMuted] = (0, import_react.useState)(false);
 	const [isCameraOff, setIsCameraOff] = (0, import_react.useState)(false);
-	const [cameraFacingMode, setCameraFacingMode] = (0, import_react.useState)("user");
+	const [callError, setCallError] = (0, import_react.useState)(null);
 	const flushingRef = (0, import_react.useRef)(false);
 	const lastTypingStateRef = (0, import_react.useRef)(false);
 	const attachmentCacheRef = (0, import_react.useRef)({});
 	const attachmentLoadingRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
 	const syncedAcceptIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const seenIncomingMsgIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const initialMessagesLoadedConvsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const prevConvLastMsgRef = (0, import_react.useRef)({});
+	const initialConvsLoadedRef = (0, import_react.useRef)(false);
+	const activeConvIdRef = (0, import_react.useRef)(null);
 	const soundEnabledRef = (0, import_react.useRef)(soundEnabled);
-	const activeConvIdRef = (0, import_react.useRef)(activeConvId);
-	const prevConvMetaRef = (0, import_react.useRef)(/* @__PURE__ */ new Map());
-	const convInitializedRef = (0, import_react.useRef)(false);
 	const contactsRef = (0, import_react.useRef)(contacts);
-	const directoryUsersRef = (0, import_react.useRef)(directoryUsers);
-	const toastTimeoutRef = (0, import_react.useRef)(null);
-	const activeCallRef = (0, import_react.useRef)(null);
-	const peerConnRef = (0, import_react.useRef)(null);
+	const directoryRef = (0, import_react.useRef)(directoryUsers);
+	const rtcConfigRef = (0, import_react.useRef)(DEFAULT_RTC_CONFIG);
+	const pcRef = (0, import_react.useRef)(null);
 	const localStreamRef = (0, import_react.useRef)(null);
-	const queuedLocalCandidatesRef = (0, import_react.useRef)([]);
-	const pendingRemoteCandidatesRef = (0, import_react.useRef)([]);
-	const appliedCandidateIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
-	const callDocCreatedRef = (0, import_react.useRef)(false);
-	const ringTimeoutRef = (0, import_react.useRef)(null);
-	const demoCallTimerRef = (0, import_react.useRef)(null);
+	const activeCallRef = (0, import_react.useRef)(null);
+	const pendingIceCandidatesRef = (0, import_react.useRef)([]);
+	const processedCandidateIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const appliedAnswerCallIdRef = (0, import_react.useRef)(null);
+	const iceRestartAttemptedRef = (0, import_react.useRef)(false);
+	const callTimeoutRef = (0, import_react.useRef)(null);
+	const callCleanupTimerRef = (0, import_react.useRef)(null);
 	const deviceId = (0, import_react.useMemo)(() => getOrCreateDeviceId(), []);
 	const effectiveOffline = isOfflineSimulated || browserOffline;
-	(0, import_react.useEffect)(() => {
-		soundEnabledRef.current = soundEnabled;
-		try {
-			localStorage.setItem(SOUND_PREF_KEY, soundEnabled ? "1" : "0");
-		} catch {}
-	}, [soundEnabled]);
 	(0, import_react.useEffect)(() => {
 		activeConvIdRef.current = activeConvId;
 	}, [activeConvId]);
@@ -56094,27 +56358,20 @@ function ChatMeWorkspace() {
 		contactsRef.current = contacts;
 	}, [contacts]);
 	(0, import_react.useEffect)(() => {
-		directoryUsersRef.current = directoryUsers;
+		directoryRef.current = directoryUsers;
 	}, [directoryUsers]);
+	(0, import_react.useEffect)(() => {
+		soundEnabledRef.current = soundEnabled;
+		try {
+			localStorage.setItem(SOUND_STORAGE_KEY, String(soundEnabled));
+		} catch {}
+	}, [soundEnabled]);
 	(0, import_react.useEffect)(() => {
 		activeCallRef.current = activeCall;
 	}, [activeCall]);
+	const nativeBackHandlerRef = (0, import_react.useRef)(() => false);
 	(0, import_react.useEffect)(() => {
-		const unlock = () => {
-			unlockAudioEngine();
-		};
-		window.addEventListener("pointerdown", unlock, { passive: true });
-		window.addEventListener("keydown", unlock, { passive: true });
-		return () => {
-			window.removeEventListener("pointerdown", unlock);
-			window.removeEventListener("keydown", unlock);
-		};
-	}, []);
-	(0, import_react.useEffect)(() => {
-		initNativeMobileShell();
-	}, []);
-	(0, import_react.useEffect)(() => {
-		return registerNativeBackButton(() => {
+		nativeBackHandlerRef.current = () => {
 			if (forwardingMessage) {
 				setForwardingMessage(null);
 				return true;
@@ -56123,7 +56380,7 @@ function ChatMeWorkspace() {
 				setMobileModalOpen(false);
 				return true;
 			}
-			if (activeConvIdRef.current) {
+			if (activeConvId) {
 				setActiveConvId(null);
 				return true;
 			}
@@ -56132,47 +56389,47 @@ function ChatMeWorkspace() {
 				return true;
 			}
 			return false;
-		});
+		};
 	}, [
 		forwardingMessage,
 		mobileModalOpen,
+		activeConvId,
 		activeTab
 	]);
 	(0, import_react.useEffect)(() => {
-		if (!activeConvId) return;
-		const state = { chatmeConvId: activeConvId };
-		if (window.history.state?.chatmeConvId !== activeConvId) window.history.pushState(state, "");
-		const handlePopState = () => {
-			setActiveConvId(null);
+		initNativeMobileShell();
+		return registerNativeBackButton(() => nativeBackHandlerRef.current());
+	}, []);
+	(0, import_react.useEffect)(() => {
+		fetch("/api/ice-servers").then((res) => res.ok ? res.json() : null).then((data) => {
+			if (data && Array.isArray(data.iceServers) && data.iceServers.length > 0) rtcConfigRef.current = {
+				iceCandidatePoolSize: 4,
+				iceServers: data.iceServers
+			};
+		}).catch(() => void 0);
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+		const onSwMessage = (event) => {
+			const payload = event.data;
+			if (payload?.type === "CHATME_NOTIFICATION_CLICK" && payload.conversationId) {
+				setActiveConvId(payload.conversationId);
+				setActiveTab("chats");
+			}
 		};
-		window.addEventListener("popstate", handlePopState);
+		navigator.serviceWorker.addEventListener("message", onSwMessage);
 		return () => {
-			window.removeEventListener("popstate", handlePopState);
+			navigator.serviceWorker.removeEventListener("message", onSwMessage);
 		};
-	}, [activeConvId]);
-	const showIncomingNotification = (0, import_react.useCallback)((convId, senderName, previewText) => {
-		if (soundEnabledRef.current) playMessageChime();
-		if (typeof navigator !== "undefined" && "vibrate" in navigator) try {
-			navigator.vibrate(120);
-		} catch {}
-		if (activeConvIdRef.current !== convId) {
-			setIncomingToast({
-				id: makeClientId("toast"),
-				convId,
-				senderName,
-				preview: previewText || "New message"
-			});
-			if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
-			toastTimeoutRef.current = setTimeout(() => {
-				setIncomingToast(null);
-			}, 5e3);
-		}
-		if (typeof document !== "undefined" && document.visibilityState === "hidden" && typeof Notification !== "undefined" && Notification.permission === "granted") try {
-			new Notification(`ChatMe · ${senderName}`, {
-				body: previewText || "Sent you a message",
-				tag: `chatme-msg-${convId}`
-			});
-		} catch {}
+	}, []);
+	(0, import_react.useEffect)(() => {
+		const handleUnlock = () => unlockAudio();
+		window.addEventListener("pointerdown", handleUnlock, { once: true });
+		window.addEventListener("keydown", handleUnlock, { once: true });
+		return () => {
+			window.removeEventListener("pointerdown", handleUnlock);
+			window.removeEventListener("keydown", handleUnlock);
+		};
 	}, []);
 	(0, import_react.useEffect)(() => {
 		const goOnline = () => setBrowserOffline(false);
@@ -56186,12 +56443,16 @@ function ChatMeWorkspace() {
 	}, []);
 	(0, import_react.useEffect)(() => {
 		getRedirectResult(auth).catch((err) => {
-			if (err instanceof Error && err.message) setAuthError(err.message);
+			const code = typeof err === "object" && err !== null && "code" in err ? String(err.code || "") : "";
+			if (code && code !== "auth/no-auth-event") setAuthError(mapAuthErrorMessage(err));
 		});
 		return onAuthStateChanged(auth, (user) => {
 			setFbUser(user);
 			setAuthReady(true);
-			if (user) setIsDemoMode(false);
+			if (user) {
+				setIsDemoMode(false);
+				setAuthError(null);
+			}
 		});
 	}, []);
 	(0, import_react.useEffect)(() => {
@@ -56204,11 +56465,6 @@ function ChatMeWorkspace() {
 				if (parsed?.user?.uid && Array.isArray(parsed.conversations)) seed = {
 					...seed,
 					...parsed,
-					conversations: parsed.conversations.map((c) => ({
-						...c,
-						unreadCount: Number(c.unreadCount || 0),
-						receivedCount: Number(c.receivedCount ?? (c.unreadCount || 0))
-					})),
 					directoryUsers: parsed.directoryUsers || seed.directoryUsers,
 					contactRequests: parsed.contactRequests || seed.contactRequests
 				};
@@ -56245,13 +56501,15 @@ function ChatMeWorkspace() {
 	]);
 	(0, import_react.useEffect)(() => {
 		if (!userProfile) return;
+		const key = `${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`;
 		try {
-			const compactQueue = outboxQueue.map((item) => item.mediaDataUrl && item.mediaDataUrl.length > 5e4 ? {
-				...item,
-				mediaDataUrl: void 0
-			} : item);
-			localStorage.setItem(`${OUTBOX_STORAGE_PREFIX}${userProfile.uid}`, JSON.stringify(compactQueue));
-		} catch {}
+			localStorage.setItem(key, JSON.stringify(outboxQueue));
+		} catch {
+			try {
+				const compact = outboxQueue.filter((q) => !q.mediaDataUrl || q.mediaDataUrl.length < 3e5);
+				localStorage.setItem(key, JSON.stringify(compact));
+			} catch {}
+		}
 	}, [userProfile, outboxQueue]);
 	(0, import_react.useEffect)(() => {
 		if (!userProfile) return;
@@ -56343,16 +56601,20 @@ function ChatMeWorkspace() {
 					updatedAt: serverTimestamp()
 				});
 				const devRef = Ye(db, "users", uid, "devices", deviceId);
-				if (!(await getDoc(devRef)).exists()) await setDoc(devRef, {
+				const devSnap = await getDoc(devRef);
+				const mobilePlatform = getMobilePlatformName();
+				const devicePlatform = mobilePlatform === "android" ? "ANDROID" : mobilePlatform === "ios" ? "IOS" : "WEB";
+				const deviceLabel = mobilePlatform === "android" ? "ChatMe Android" : mobilePlatform === "ios" ? "ChatMe iOS" : "ChatMe Web";
+				if (!devSnap.exists()) await setDoc(devRef, {
 					deviceId,
 					userId: uid,
-					deviceName: "ChatMe Web",
-					platform: "WEB",
+					deviceName: deviceLabel,
+					platform: devicePlatform,
 					lastActiveAt: serverTimestamp(),
 					createdAt: serverTimestamp()
 				});
 				else await updateDoc(devRef, {
-					deviceName: "ChatMe Web",
+					deviceName: deviceLabel,
 					lastActiveAt: serverTimestamp()
 				});
 				const presRef = Ye(db, "presence", uid);
@@ -56391,11 +56653,31 @@ function ChatMeWorkspace() {
 		fbUser,
 		deviceId
 	]);
+	const resolveSenderDisplayName = (0, import_react.useCallback)((senderUid, fallback = "New ChatMe Message") => {
+		if (!senderUid) return fallback;
+		const contact = contactsRef.current.find((c) => c.contactUid === senderUid);
+		if (contact?.displayName) return contact.displayName;
+		const dir = directoryRef.current.find((d) => d.uid === senderUid);
+		if (dir?.displayName) return dir.displayName;
+		return fallback;
+	}, []);
+	const triggerIncomingMessageAlert = (0, import_react.useCallback)((senderUidOrName, previewText, convId) => {
+		if (soundEnabledRef.current) playMessageSound();
+		if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus()) || activeConvIdRef.current !== convId) showOutsideNotification({
+			title: resolveSenderDisplayName(senderUidOrName, senderUidOrName || "New ChatMe Message"),
+			body: previewText || "Sent you a message",
+			tag: `chatme-msg-${convId}`,
+			vibrate: [
+				180,
+				90,
+				180
+			],
+			data: { conversationId: convId }
+		});
+	}, [resolveSenderDisplayName]);
 	(0, import_react.useEffect)(() => {
 		if (!authReady || !fbUser || !fbUser.emailVerified) return;
 		const uid = fbUser.uid;
-		convInitializedRef.current = false;
-		prevConvMetaRef.current.clear();
 		const unsubContacts = onSnapshot(query(collection(db, "users", uid, "contacts"), limit(100)), (snapshot) => {
 			const list = snapshot.docs.map((d) => {
 				const data = d.data();
@@ -56451,36 +56733,34 @@ function ChatMeWorkspace() {
 				const data = d.data();
 				const peerUid = (Array.isArray(data.participantIds) ? data.participantIds : []).find((p) => p !== uid) || uid;
 				const unreadMap = data.unreadCounts && typeof data.unreadCounts === "object" ? data.unreadCounts : {};
-				const incomingMap = data.incomingCounts && typeof data.incomingCounts === "object" ? data.incomingCounts : {};
-				const unreadCount = Math.max(0, Number(unreadMap[uid] || 0));
-				const receivedCount = Math.max(unreadCount, Number(incomingMap[uid] || 0));
+				const receivedMap = data.receivedCounts && typeof data.receivedCounts === "object" ? data.receivedCounts : {};
+				const rawUnread = Number(unreadMap[uid] ?? 0);
+				const rawReceived = Number(receivedMap[uid] ?? 0);
+				const lastMessageAt = tsToIso(data.lastMessageAt || data.updatedAt);
+				const lastMessageSenderId = String(data.lastMessageSenderId || "");
+				const lastMessageText = String(data.lastMessageText || "");
+				if (initialConvsLoadedRef.current) {
+					const prevSig = prevConvLastMsgRef.current[d.id];
+					const nextSig = `${lastMessageAt}|${lastMessageSenderId}|${lastMessageText}`;
+					if (prevSig !== void 0 && prevSig !== nextSig && lastMessageSenderId && lastMessageSenderId !== uid) {
+						if (activeConvIdRef.current !== d.id) triggerIncomingMessageAlert(lastMessageSenderId, lastMessageText, d.id);
+					}
+				}
+				prevConvLastMsgRef.current[d.id] = `${lastMessageAt}|${lastMessageSenderId}|${lastMessageText}`;
 				return {
 					id: d.id,
 					peerUid,
 					peerName: peerUid,
 					peerEmail: "",
 					peerPhotoUrl: "",
-					lastMessageText: String(data.lastMessageText || ""),
-					lastMessageAt: tsToIso(data.lastMessageAt || data.updatedAt),
-					lastMessageSenderId: String(data.lastMessageSenderId || ""),
-					unreadCount,
-					receivedCount
+					lastMessageText,
+					lastMessageAt,
+					lastMessageSenderId,
+					unreadCount: Number.isFinite(rawUnread) && rawUnread > 0 ? rawUnread : 0,
+					receivedCount: Number.isFinite(rawReceived) && rawReceived > 0 ? rawReceived : 0
 				};
 			}).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
-			if (convInitializedRef.current) for (const conv of list) {
-				const prev = prevConvMetaRef.current.get(conv.id);
-				if (conv.lastMessageSenderId && conv.lastMessageSenderId !== uid && (!prev && conv.unreadCount > 0 || prev && (conv.lastMessageAt > prev.lastMessageAt || conv.unreadCount > prev.unreadCount))) {
-					const peerContact = contactsRef.current.find((c) => c.contactUid === conv.peerUid);
-					const peerDir = directoryUsersRef.current.find((d) => d.uid === conv.peerUid);
-					const senderName = peerContact?.displayName || peerDir?.displayName || "ChatMe Contact";
-					showIncomingNotification(conv.id, senderName, conv.lastMessageText);
-				}
-			}
-			convInitializedRef.current = true;
-			prevConvMetaRef.current = new Map(list.map((c) => [c.id, {
-				lastMessageAt: c.lastMessageAt,
-				unreadCount: c.unreadCount
-			}]));
+			initialConvsLoadedRef.current = true;
 			setConversations(list);
 		}, (err) => handleFirestoreError(err, OperationType.LIST, "conversations"));
 		return () => {
@@ -56492,21 +56772,40 @@ function ChatMeWorkspace() {
 	}, [
 		authReady,
 		fbUser,
-		showIncomingNotification
+		triggerIncomingMessageAlert
 	]);
+	const watchedConvIdsKey = (0, import_react.useMemo)(() => conversations.slice(0, 15).map((c) => c.id).sort().join(","), [conversations]);
 	(0, import_react.useEffect)(() => {
-		if (!fbUser || !activeConvId || effectiveOffline) return;
-		const conv = conversations.find((c) => c.id === activeConvId);
-		if (!conv || conv.unreadCount <= 0) return;
-		updateDoc(Ye(db, "conversations", activeConvId), {
-			[`unreadCounts.${fbUser.uid}`]: 0,
-			updatedAt: serverTimestamp()
-		}).catch(() => void 0);
+		if (!authReady || !fbUser || !fbUser.emailVerified || !watchedConvIdsKey) return;
+		const uid = fbUser.uid;
+		const convIds = watchedConvIdsKey.split(",").filter(Boolean);
+		const unsubs = [];
+		for (const convId of convIds) {
+			if (convId === activeConvId) continue;
+			const unsub = onSnapshot(query(collection(db, `conversations/${convId}/messages`), orderBy("createdAt", "desc"), limit(30)), (snapshot) => {
+				const msgs = snapshot.docs.map((d) => mapFirestoreDocToMessage(d.id, convId, d.data(), attachmentCacheRef.current)).reverse();
+				const wasInitialized = initialMessagesLoadedConvsRef.current.has(convId);
+				for (const m of msgs) if (m.senderId !== uid && !seenIncomingMsgIdsRef.current.has(m.id)) {
+					seenIncomingMsgIdsRef.current.add(m.id);
+					if (wasInitialized) triggerIncomingMessageAlert(m.senderId, formatMessagePreview(m), convId);
+				}
+				initialMessagesLoadedConvsRef.current.add(convId);
+				setMessagesByConv((prev) => ({
+					...prev,
+					[convId]: msgs
+				}));
+			}, () => void 0);
+			unsubs.push(unsub);
+		}
+		return () => {
+			unsubs.forEach((u) => u());
+		};
 	}, [
+		authReady,
 		fbUser,
+		watchedConvIdsKey,
 		activeConvId,
-		conversations,
-		effectiveOffline
+		triggerIncomingMessageAlert
 	]);
 	(0, import_react.useEffect)(() => {
 		if (!fbUser || !fbUser.emailVerified) return;
@@ -56537,40 +56836,16 @@ function ChatMeWorkspace() {
 	const activeConvPeerUid = (0, import_react.useMemo)(() => conversations.find((c) => c.id === activeConvId)?.peerUid || null, [conversations, activeConvId]);
 	(0, import_react.useEffect)(() => {
 		if (!authReady || !fbUser || !fbUser.emailVerified || !activeConvId) return;
+		const uid = fbUser.uid;
 		const msgPath = `conversations/${activeConvId}/messages`;
 		const unsubMsgs = onSnapshot(query(collection(db, msgPath), orderBy("createdAt", "asc"), limit(150)), (snapshot) => {
-			const msgs = snapshot.docs.map((d) => {
-				const data = d.data();
-				const attachmentId = data.attachmentId ? String(data.attachmentId) : void 0;
-				const cachedDataUrl = attachmentId ? attachmentCacheRef.current[attachmentId] : void 0;
-				return {
-					id: d.id,
-					clientMsgId: String(data.clientMsgId || d.id),
-					conversationId: String(data.conversationId || activeConvId),
-					senderId: String(data.senderId),
-					senderDeviceId: String(data.senderDeviceId || "web"),
-					type: data.type || "TEXT",
-					body: String(data.body || ""),
-					attachmentId,
-					mediaName: data.mediaName ? String(data.mediaName) : void 0,
-					mediaMime: data.mediaMime ? String(data.mediaMime) : void 0,
-					mediaSize: typeof data.mediaSize === "number" ? data.mediaSize : void 0,
-					mediaOriginalSize: typeof data.mediaOriginalSize === "number" ? data.mediaOriginalSize : void 0,
-					mediaDurationSec: typeof data.mediaDurationSec === "number" ? data.mediaDurationSec : void 0,
-					mediaDataUrl: cachedDataUrl,
-					replyTo: data.replyTo ? data.replyTo : void 0,
-					forwarded: Boolean(data.forwarded),
-					reactions: data.reactions && typeof data.reactions === "object" ? data.reactions : void 0,
-					editedAt: data.editedAt ? tsToIso(data.editedAt) : void 0,
-					deletedFor: Array.isArray(data.deletedFor) ? data.deletedFor : void 0,
-					deletedForEveryone: Boolean(data.deletedForEveryone),
-					encryptionVersion: 0,
-					status: data.status || "SENT",
-					createdAt: tsToIso(data.createdAt),
-					deliveredAt: data.deliveredAt ? tsToIso(data.deliveredAt) : void 0,
-					readAt: data.readAt ? tsToIso(data.readAt) : void 0
-				};
-			});
+			const msgs = snapshot.docs.map((d) => mapFirestoreDocToMessage(d.id, activeConvId, d.data(), attachmentCacheRef.current));
+			const wasInitialized = initialMessagesLoadedConvsRef.current.has(activeConvId);
+			for (const m of msgs) if (m.senderId !== uid && !seenIncomingMsgIdsRef.current.has(m.id)) {
+				seenIncomingMsgIdsRef.current.add(m.id);
+				if (wasInitialized && soundEnabledRef.current) playMessageSound();
+			}
+			initialMessagesLoadedConvsRef.current.add(activeConvId);
 			setMessagesByConv((prev) => ({
 				...prev,
 				[activeConvId]: msgs
@@ -56612,7 +56887,9 @@ function ChatMeWorkspace() {
 	(0, import_react.useEffect)(() => {
 		if (!fbUser || !activeConvId || effectiveOffline) return;
 		const unreadFromPeer = (messagesByConv[activeConvId] || []).filter((m) => m.senderId !== fbUser.uid && m.status !== "READ");
-		if (unreadFromPeer.length === 0) return;
+		const activeConvDoc = conversations.find((c) => c.id === activeConvId);
+		const needsUnreadReset = Boolean(activeConvDoc && activeConvDoc.unreadCount > 0);
+		if (unreadFromPeer.length === 0 && !needsUnreadReset) return;
 		const markRead = async () => {
 			for (const m of unreadFromPeer) try {
 				await updateDoc(Ye(db, "conversations", activeConvId, "messages", m.id), {
@@ -56621,485 +56898,77 @@ function ChatMeWorkspace() {
 					readAt: serverTimestamp()
 				});
 			} catch {}
+			if (needsUnreadReset) try {
+				await updateDoc(Ye(db, "conversations", activeConvId), {
+					[`unreadCounts.${fbUser.uid}`]: 0,
+					updatedAt: serverTimestamp()
+				});
+			} catch {}
 		};
 		markRead();
 	}, [
 		fbUser,
 		activeConvId,
 		messagesByConv,
+		conversations,
 		effectiveOffline
 	]);
 	const enrichedConversations = (0, import_react.useMemo)(() => {
 		const contactByUid = new Map(contacts.map((c) => [c.contactUid, c]));
 		const dirByUid = new Map(directoryUsers.map((d) => [d.uid, d]));
+		const myUid = userProfile?.uid || "";
 		return conversations.map((c) => {
+			const msgs = messagesByConv[c.id] || [];
+			const loadedUnread = myUid ? msgs.filter((m) => m.senderId !== myUid && m.status !== "READ" && !m.deletedForEveryone).length : 0;
+			const loadedReceived = myUid ? msgs.filter((m) => m.senderId !== myUid && !m.deletedForEveryone).length : 0;
+			const unreadCount = activeConvId === c.id ? 0 : Math.max(c.unreadCount || 0, loadedUnread);
+			const receivedCount = Math.max(c.receivedCount || 0, loadedReceived);
 			const peer = contactByUid.get(c.peerUid);
 			if (peer) return {
 				...c,
 				peerName: peer.displayName,
 				peerEmail: peer.email,
-				peerPhotoUrl: peer.photoUrl
+				peerPhotoUrl: peer.photoUrl,
+				unreadCount,
+				receivedCount
 			};
 			const dir = dirByUid.get(c.peerUid);
 			if (dir) return {
 				...c,
 				peerName: dir.displayName,
-				peerPhotoUrl: dir.photoUrl
+				peerPhotoUrl: dir.photoUrl,
+				unreadCount,
+				receivedCount
 			};
-			return c;
+			return {
+				...c,
+				unreadCount,
+				receivedCount
+			};
 		});
 	}, [
 		conversations,
 		contacts,
-		directoryUsers
+		directoryUsers,
+		messagesByConv,
+		userProfile?.uid,
+		activeConvId
 	]);
-	const { totalUnread, totalReceived } = (0, import_react.useMemo)(() => summarizeIncomingMessageCounts(enrichedConversations), [enrichedConversations]);
+	const totalUnreadCount = (0, import_react.useMemo)(() => enrichedConversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0), [enrichedConversations]);
+	const totalReceivedCount = (0, import_react.useMemo)(() => enrichedConversations.reduce((sum, c) => sum + (c.receivedCount || 0), 0), [enrichedConversations]);
 	(0, import_react.useEffect)(() => {
-		if (typeof document !== "undefined") document.title = totalUnread > 0 ? `(${totalUnread}) ChatMe` : "ChatMe";
-		const nav = navigator;
-		if (totalUnread > 0 && typeof nav.setAppBadge === "function") nav.setAppBadge(totalUnread).catch(() => void 0);
-		else if (totalUnread === 0 && typeof nav.clearAppBadge === "function") nav.clearAppBadge().catch(() => void 0);
-	}, [totalUnread]);
+		if (typeof document === "undefined") return;
+		document.title = totalUnreadCount > 0 ? `(${totalUnreadCount}) ChatMe — Real-Time Messaging` : "ChatMe — Real-Time Messaging";
+	}, [totalUnreadCount]);
 	const activeConversation = (0, import_react.useMemo)(() => enrichedConversations.find((c) => c.id === activeConvId) || null, [enrichedConversations, activeConvId]);
 	const activePeerContact = (0, import_react.useMemo)(() => {
 		if (!activeConversation) return null;
 		return contacts.find((c) => c.contactUid === activeConversation.peerUid) || null;
 	}, [activeConversation, contacts]);
-	const cleanupMediaAndPeer = (0, import_react.useCallback)(() => {
-		if (ringTimeoutRef.current) {
-			clearTimeout(ringTimeoutRef.current);
-			ringTimeoutRef.current = null;
-		}
-		if (demoCallTimerRef.current) {
-			clearTimeout(demoCallTimerRef.current);
-			demoCallTimerRef.current = null;
-		}
-		if (localStreamRef.current) {
-			localStreamRef.current.getTracks().forEach((t) => t.stop());
-			localStreamRef.current = null;
-		}
-		if (peerConnRef.current) {
-			try {
-				peerConnRef.current.ontrack = null;
-				peerConnRef.current.onicecandidate = null;
-				peerConnRef.current.onconnectionstatechange = null;
-				peerConnRef.current.close();
-			} catch {}
-			peerConnRef.current = null;
-		}
-		queuedLocalCandidatesRef.current = [];
-		pendingRemoteCandidatesRef.current = [];
-		appliedCandidateIdsRef.current.clear();
-		callDocCreatedRef.current = false;
-		setLocalStream(null);
-		setRemoteStream(null);
-		setCallConnState("idle");
-		setIsCallMuted(false);
-		setIsCameraOff(false);
-		stopRingtoneLoop();
-	}, []);
-	(0, import_react.useEffect)(() => {
-		if (!activeCall || activeCall.status !== "RINGING" || !soundEnabled || !userProfile) {
-			stopRingtoneLoop();
-			return;
-		}
-		startRingtoneLoop();
-		return () => {
-			stopRingtoneLoop();
-		};
-	}, [
-		activeCall?.id,
-		activeCall?.status,
-		soundEnabled,
-		userProfile
-	]);
-	(0, import_react.useEffect)(() => {
-		if (!authReady || !fbUser || !fbUser.emailVerified) return;
-		const uid = fbUser.uid;
-		return onSnapshot(query(collection(db, "calls"), where("participantIds", "array-contains", uid), limit(15)), (snapshot) => {
-			const now = Date.now();
-			const mapped = snapshot.docs.map((d) => {
-				const data = d.data();
-				return {
-					id: d.id,
-					conversationId: String(data.conversationId || ""),
-					participantIds: Array.isArray(data.participantIds) ? data.participantIds : [],
-					callerUid: String(data.callerUid || ""),
-					calleeUid: String(data.calleeUid || ""),
-					callerName: String(data.callerName || "ChatMe Caller"),
-					callerPhotoUrl: String(data.callerPhotoUrl || ""),
-					calleeName: String(data.calleeName || "ChatMe Contact"),
-					calleePhotoUrl: String(data.calleePhotoUrl || ""),
-					mode: data.mode || "AUDIO",
-					status: data.status || "ENDED",
-					offer: data.offer,
-					answer: data.answer,
-					createdAt: tsToIso(data.createdAt),
-					updatedAt: tsToIso(data.updatedAt),
-					endedAt: data.endedAt ? tsToIso(data.endedAt) : void 0
-				};
-			});
-			const currentActive = activeCallRef.current;
-			if (currentActive) {
-				const updatedCurrent = mapped.find((c) => c.id === currentActive.id);
-				if (updatedCurrent && (updatedCurrent.status === "ENDED" || updatedCurrent.status === "REJECTED" || updatedCurrent.status === "MISSED")) {
-					setActiveCall(null);
-					cleanupMediaAndPeer();
-					if (updatedCurrent.status === "REJECTED" && updatedCurrent.callerUid === uid) setCallError(`${updatedCurrent.calleeName} declined your call.`);
-					else if (updatedCurrent.status === "MISSED" && updatedCurrent.callerUid === uid) setCallError(`No answer from ${updatedCurrent.calleeName}.`);
-					return;
-				}
-			}
-			const liveCall = mapped.filter((c) => {
-				if (c.status !== "RINGING" && c.status !== "ACCEPTED") return false;
-				const createdMs = Date.parse(c.createdAt);
-				return Number.isNaN(createdMs) || now - createdMs < 6e5;
-			}).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-			if (liveCall) setActiveCall(liveCall);
-		}, (err) => {
-			console.error("Calls listener error:", err);
-		});
-	}, [
-		authReady,
-		fbUser,
-		cleanupMediaAndPeer
-	]);
-	(0, import_react.useEffect)(() => {
-		if (!fbUser || !activeCall) return;
-		const callId = activeCall.id;
-		const uid = fbUser.uid;
-		const pc = peerConnRef.current;
-		if (pc && activeCall.callerUid === uid && activeCall.status === "ACCEPTED" && activeCall.answer && !pc.currentRemoteDescription) pc.setRemoteDescription(new RTCSessionDescription(activeCall.answer)).then(async () => {
-			const buffered = [...pendingRemoteCandidatesRef.current];
-			pendingRemoteCandidatesRef.current = [];
-			for (const cand of buffered) await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => void 0);
-		}).catch(() => void 0);
-		return onSnapshot(query(collection(db, "calls", callId, "candidates"), limit(120)), (snapshot) => {
-			const activePc = peerConnRef.current;
-			for (const d of snapshot.docs) {
-				if (appliedCandidateIdsRef.current.has(d.id)) continue;
-				const data = d.data();
-				if (String(data.senderUid || "") === uid) continue;
-				appliedCandidateIdsRef.current.add(d.id);
-				const candInit = {
-					candidate: String(data.candidate || ""),
-					sdpMid: typeof data.sdpMid === "string" ? data.sdpMid : void 0,
-					sdpMLineIndex: typeof data.sdpMLineIndex === "number" ? data.sdpMLineIndex : void 0
-				};
-				if (activePc && activePc.remoteDescription) activePc.addIceCandidate(new RTCIceCandidate(candInit)).catch(() => void 0);
-				else pendingRemoteCandidatesRef.current.push(candInit);
-			}
-		}, () => void 0);
-	}, [
-		fbUser,
-		activeCall?.id,
-		activeCall?.status,
-		activeCall?.answer
-	]);
-	const flushLocalCandidates = (0, import_react.useCallback)(async (callId) => {
-		if (!fbUser || !callDocCreatedRef.current) return;
-		const queued = [...queuedLocalCandidatesRef.current];
-		queuedLocalCandidatesRef.current = [];
-		for (const cand of queued) {
-			if (!cand.candidate) continue;
-			const candId = makeClientId("ice");
-			const payload = {
-				id: candId,
-				senderUid: fbUser.uid,
-				candidate: cand.candidate.slice(0, 2048),
-				createdAt: serverTimestamp()
-			};
-			if (typeof cand.sdpMid === "string" && cand.sdpMid.length > 0) payload.sdpMid = cand.sdpMid.slice(0, 64);
-			if (typeof cand.sdpMLineIndex === "number" && Number.isInteger(cand.sdpMLineIndex) && cand.sdpMLineIndex >= 0 && cand.sdpMLineIndex <= 32) payload.sdpMLineIndex = cand.sdpMLineIndex;
-			await setDoc(Ye(db, "calls", callId, "candidates", candId), payload).catch(() => void 0);
-		}
-	}, [fbUser]);
-	const handleStartCall = (0, import_react.useCallback)(async (mode) => {
-		if (!userProfile || !activeConversation || activeCallRef.current) return;
-		setCallError(null);
-		unlockAudioEngine();
-		if (effectiveOffline) {
-			setCallError("Reconnect to internet data before placing a call.");
-			return;
-		}
-		if (!fbUser) {
-			let stream = null;
-			try {
-				stream = await acquireCallMediaStream(mode);
-				localStreamRef.current = stream;
-				setLocalStream(stream);
-			} catch {}
-			const callId = makeClientId("call");
-			const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-			const demoCall = {
-				id: callId,
-				conversationId: activeConversation.id,
-				participantIds: [userProfile.uid, activeConversation.peerUid].sort(),
-				callerUid: userProfile.uid,
-				calleeUid: activeConversation.peerUid,
-				callerName: userProfile.displayName,
-				callerPhotoUrl: userProfile.photoUrl,
-				calleeName: activeConversation.peerName,
-				calleePhotoUrl: activeConversation.peerPhotoUrl,
-				mode,
-				status: "RINGING",
-				offer: {
-					type: "offer",
-					sdp: "v=0"
-				},
-				createdAt: nowIso,
-				updatedAt: nowIso
-			};
-			setActiveCall(demoCall);
-			setCallConnState("connecting");
-			demoCallTimerRef.current = setTimeout(() => {
-				setActiveCall((prev) => prev && prev.id === callId ? {
-					...prev,
-					status: "ACCEPTED",
-					updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-				} : prev);
-				setCallConnState("connected");
-			}, 1800);
-			return;
-		}
-		const callId = makeClientId("call");
-		try {
-			const stream = await acquireCallMediaStream(mode);
-			localStreamRef.current = stream;
-			setLocalStream(stream);
-			const remoteMediaStream = new MediaStream();
-			const pc = createCallPeerConnection();
-			pc.ontrack = (event) => {
-				event.streams[0]?.getTracks().forEach((track) => {
-					if (!remoteMediaStream.getTracks().some((t) => t.id === track.id)) remoteMediaStream.addTrack(track);
-				});
-				if (!event.streams[0] && event.track) {
-					if (!remoteMediaStream.getTracks().some((t) => t.id === event.track.id)) remoteMediaStream.addTrack(event.track);
-				}
-				setRemoteStream(new MediaStream(remoteMediaStream.getTracks()));
-			};
-			pc.onicecandidate = (event) => {
-				if (event.candidate) {
-					queuedLocalCandidatesRef.current.push(event.candidate.toJSON());
-					flushLocalCandidates(callId);
-				}
-			};
-			pc.onconnectionstatechange = () => {
-				setCallConnState(pc.connectionState);
-			};
-			peerConnRef.current = pc;
-			stream.getTracks().forEach((track) => {
-				pc.addTrack(track, stream);
-			});
-			const offer = await pc.createOffer({
-				offerToReceiveAudio: true,
-				offerToReceiveVideo: mode === "VIDEO"
-			});
-			await pc.setLocalDescription(offer);
-			const callerName = userProfile.displayName.trim().slice(0, 80) || "ChatMe Caller";
-			const calleeName = activeConversation.peerName.trim().slice(0, 80) || "ChatMe Contact";
-			const sortedParticipants = [userProfile.uid, activeConversation.peerUid].sort();
-			const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-			const optimisticCall = {
-				id: callId,
-				conversationId: activeConversation.id,
-				participantIds: sortedParticipants,
-				callerUid: userProfile.uid,
-				calleeUid: activeConversation.peerUid,
-				callerName,
-				callerPhotoUrl: userProfile.photoUrl.slice(0, 1024),
-				calleeName,
-				calleePhotoUrl: activeConversation.peerPhotoUrl.slice(0, 1024),
-				mode,
-				status: "RINGING",
-				offer: {
-					type: "offer",
-					sdp: String(offer.sdp || "v=0").slice(0, 64e3)
-				},
-				createdAt: nowIso,
-				updatedAt: nowIso
-			};
-			setActiveCall(optimisticCall);
-			setCallConnState("connecting");
-			await setDoc(Ye(db, "calls", callId), {
-				id: callId,
-				conversationId: activeConversation.id,
-				participantIds: sortedParticipants,
-				callerUid: userProfile.uid,
-				calleeUid: activeConversation.peerUid,
-				callerName,
-				callerPhotoUrl: userProfile.photoUrl.slice(0, 1024),
-				calleeName,
-				calleePhotoUrl: activeConversation.peerPhotoUrl.slice(0, 1024),
-				mode,
-				status: "RINGING",
-				offer: {
-					type: "offer",
-					sdp: String(offer.sdp || "v=0").slice(0, 64e3)
-				},
-				createdAt: serverTimestamp(),
-				updatedAt: serverTimestamp()
-			});
-			callDocCreatedRef.current = true;
-			await flushLocalCandidates(callId);
-			ringTimeoutRef.current = setTimeout(() => {
-				const latest = activeCallRef.current;
-				if (latest && latest.id === callId && latest.status === "RINGING") {
-					updateDoc(Ye(db, "calls", callId), {
-						status: "MISSED",
-						endedAt: serverTimestamp(),
-						updatedAt: serverTimestamp()
-					}).catch(() => void 0);
-					setActiveCall(null);
-					cleanupMediaAndPeer();
-					setCallError(`No answer from ${calleeName}.`);
-				}
-			}, 45e3);
-		} catch (err) {
-			cleanupMediaAndPeer();
-			setActiveCall(null);
-			setCallError(err instanceof Error ? err.message : "Unable to start voice or video call.");
-		}
-	}, [
-		userProfile,
-		activeConversation,
-		effectiveOffline,
-		fbUser,
-		flushLocalCandidates,
-		cleanupMediaAndPeer
-	]);
-	const handleAcceptCall = (0, import_react.useCallback)(async () => {
-		const call = activeCallRef.current;
-		if (!call || !fbUser || call.calleeUid !== fbUser.uid || call.status !== "RINGING") return;
-		setCallError(null);
-		unlockAudioEngine();
-		try {
-			const stream = await acquireCallMediaStream(call.mode);
-			localStreamRef.current = stream;
-			setLocalStream(stream);
-			const remoteMediaStream = new MediaStream();
-			const pc = createCallPeerConnection();
-			pc.ontrack = (event) => {
-				event.streams[0]?.getTracks().forEach((track) => {
-					if (!remoteMediaStream.getTracks().some((t) => t.id === track.id)) remoteMediaStream.addTrack(track);
-				});
-				if (!event.streams[0] && event.track) {
-					if (!remoteMediaStream.getTracks().some((t) => t.id === event.track.id)) remoteMediaStream.addTrack(event.track);
-				}
-				setRemoteStream(new MediaStream(remoteMediaStream.getTracks()));
-			};
-			pc.onicecandidate = (event) => {
-				if (event.candidate) {
-					queuedLocalCandidatesRef.current.push(event.candidate.toJSON());
-					flushLocalCandidates(call.id);
-				}
-			};
-			pc.onconnectionstatechange = () => {
-				setCallConnState(pc.connectionState);
-			};
-			peerConnRef.current = pc;
-			callDocCreatedRef.current = true;
-			stream.getTracks().forEach((track) => {
-				pc.addTrack(track, stream);
-			});
-			await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
-			const buffered = [...pendingRemoteCandidatesRef.current];
-			pendingRemoteCandidatesRef.current = [];
-			for (const cand of buffered) await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => void 0);
-			const answer = await pc.createAnswer();
-			await pc.setLocalDescription(answer);
-			await updateDoc(Ye(db, "calls", call.id), {
-				status: "ACCEPTED",
-				answer: {
-					type: "answer",
-					sdp: String(answer.sdp || "v=0").slice(0, 64e3)
-				},
-				updatedAt: serverTimestamp()
-			});
-			await flushLocalCandidates(call.id);
-			setActiveCall((prev) => prev && prev.id === call.id ? {
-				...prev,
-				status: "ACCEPTED"
-			} : prev);
-		} catch (err) {
-			cleanupMediaAndPeer();
-			setCallError(err instanceof Error ? err.message : "Unable to answer call. Check mic/camera permissions.");
-		}
-	}, [
-		fbUser,
-		flushLocalCandidates,
-		cleanupMediaAndPeer
-	]);
-	const handleDeclineCall = (0, import_react.useCallback)(async () => {
-		const call = activeCallRef.current;
-		if (!call) return;
-		if (fbUser && call.calleeUid === fbUser.uid && call.status === "RINGING") await updateDoc(Ye(db, "calls", call.id), {
-			status: "REJECTED",
-			endedAt: serverTimestamp(),
-			updatedAt: serverTimestamp()
-		}).catch(() => void 0);
-		setActiveCall(null);
-		cleanupMediaAndPeer();
-	}, [fbUser, cleanupMediaAndPeer]);
-	const handleEndCall = (0, import_react.useCallback)(async () => {
-		const call = activeCallRef.current;
-		if (call && fbUser && (call.status === "RINGING" || call.status === "ACCEPTED")) {
-			const nextStatus = call.status === "RINGING" && call.callerUid === fbUser.uid ? "MISSED" : "ENDED";
-			await updateDoc(Ye(db, "calls", call.id), {
-				status: nextStatus,
-				endedAt: serverTimestamp(),
-				updatedAt: serverTimestamp()
-			}).catch(() => void 0);
-		}
-		setActiveCall(null);
-		cleanupMediaAndPeer();
-	}, [fbUser, cleanupMediaAndPeer]);
-	const handleToggleMute = (0, import_react.useCallback)(() => {
-		const stream = localStreamRef.current;
-		const nextMuted = !isCallMuted;
-		if (stream) stream.getAudioTracks().forEach((track) => {
-			track.enabled = !nextMuted;
-		});
-		setIsCallMuted(nextMuted);
-	}, [isCallMuted]);
-	const handleToggleCamera = (0, import_react.useCallback)(() => {
-		const stream = localStreamRef.current;
-		const nextOff = !isCameraOff;
-		if (stream) stream.getVideoTracks().forEach((track) => {
-			track.enabled = !nextOff;
-		});
-		setIsCameraOff(nextOff);
-	}, [isCameraOff]);
-	const handleSwitchCamera = (0, import_react.useCallback)(async () => {
-		const nextFacing = cameraFacingMode === "user" ? "environment" : "user";
-		setCameraFacingMode(nextFacing);
-		const stream = localStreamRef.current;
-		if (!stream || typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return;
-		try {
-			const newTrack = (await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextFacing } } })).getVideoTracks()[0];
-			if (!newTrack) return;
-			newTrack.enabled = !isCameraOff;
-			stream.getVideoTracks().forEach((t) => {
-				stream.removeTrack(t);
-				t.stop();
-			});
-			stream.addTrack(newTrack);
-			const pc = peerConnRef.current;
-			if (pc) {
-				const sender = pc.getSenders().find((s) => s.track?.kind === "video");
-				if (sender) await sender.replaceTrack(newTrack).catch(() => void 0);
-			}
-			setLocalStream(new MediaStream(stream.getTracks()));
-		} catch {}
-	}, [cameraFacingMode, isCameraOff]);
-	const handleRequestHydrateAttachment = (0, import_react.useCallback)(async (conversationId, attachmentId, forceRetry = false) => {
+	const handleRequestHydrateAttachment = (0, import_react.useCallback)(async (conversationId, attachmentId) => {
 		if (!fbUser || !attachmentId) return;
 		if (attachmentCacheRef.current[attachmentId]) {
 			const cached = attachmentCacheRef.current[attachmentId];
-			setAttachmentStatuses((prev) => ({
-				...prev,
-				[attachmentId]: "loaded"
-			}));
 			setMessagesByConv((prev) => ({
 				...prev,
 				[conversationId]: (prev[conversationId] || []).map((m) => m.attachmentId === attachmentId ? {
@@ -57109,51 +56978,53 @@ function ChatMeWorkspace() {
 			}));
 			return;
 		}
-		if (!forceRetry && attachmentLoadingRef.current.has(attachmentId)) return;
+		if (attachmentLoadingRef.current.has(attachmentId)) return;
 		attachmentLoadingRef.current.add(attachmentId);
-		setAttachmentStatuses((prev) => ({
-			...prev,
-			[attachmentId]: "loading"
-		}));
+		setAttachmentErrors((prev) => {
+			if (!(attachmentId in prev)) return prev;
+			const next = { ...prev };
+			delete next[attachmentId];
+			return next;
+		});
 		try {
-			const snap = await getDoc(Ye(db, "conversations", conversationId, "attachments", attachmentId));
-			let resolvedDataUrl = "";
-			if (snap.exists()) {
-				const data = snap.data();
-				const chunkCount = Number(data.chunkCount || 0);
-				if (chunkCount > 0) {
-					const chunks = (await getDocs(collection(db, "conversations", conversationId, "attachments", attachmentId, "chunks"))).docs.map((cd) => {
-						const cdata = cd.data();
-						return {
-							index: Number(cdata.index ?? cd.id),
-							chunkData: String(cdata.chunkData || "")
-						};
-					});
-					resolvedDataUrl = chunks.length >= chunkCount ? reassemblePayloadChunks(chunks) : "";
-				} else resolvedDataUrl = String(data.dataUrl || "");
+			const attRef = Ye(db, "conversations", conversationId, "attachments", attachmentId);
+			let snap = await getDoc(attRef);
+			if (!snap.exists()) {
+				await new Promise((r) => setTimeout(r, 650));
+				snap = await getDoc(attRef);
 			}
-			if (resolvedDataUrl) {
-				attachmentCacheRef.current[attachmentId] = resolvedDataUrl;
-				setAttachmentStatuses((prev) => ({
+			if (!snap.exists()) {
+				setAttachmentErrors((prev) => ({
 					...prev,
-					[attachmentId]: "loaded"
+					[attachmentId]: "Media attachment is still syncing. Tap retry."
 				}));
+				return;
+			}
+			const data = snap.data();
+			let dataUrl = String(data.dataUrl || "");
+			const chunkCount = Number(data.chunkCount || 0);
+			if (!dataUrl && chunkCount >= 2) dataUrl = (await getDocs(query(collection(db, "conversations", conversationId, "attachments", attachmentId, "chunks"), orderBy("chunkIndex", "asc"), limit(64)))).docs.map((cd) => ({
+				idx: Number(cd.data().chunkIndex ?? 0),
+				chunk: String(cd.data().data || "")
+			})).sort((a, b) => a.idx - b.idx).map((o) => o.chunk).join("");
+			if (dataUrl) {
+				attachmentCacheRef.current[attachmentId] = dataUrl;
 				setMessagesByConv((prev) => ({
 					...prev,
 					[conversationId]: (prev[conversationId] || []).map((m) => m.attachmentId === attachmentId ? {
 						...m,
-						mediaDataUrl: resolvedDataUrl
+						mediaDataUrl: dataUrl
 					} : m)
 				}));
-			} else setAttachmentStatuses((prev) => ({
+			} else setAttachmentErrors((prev) => ({
 				...prev,
-				[attachmentId]: "error"
+				[attachmentId]: "Photo data unavailable. Tap retry."
 			}));
 		} catch (err) {
-			console.error("Attachment hydration failed:", err);
-			setAttachmentStatuses((prev) => ({
+			console.error("Attachment hydration error:", err);
+			setAttachmentErrors((prev) => ({
 				...prev,
-				[attachmentId]: "error"
+				[attachmentId]: "Unable to load photo. Check connection and retry."
 			}));
 		} finally {
 			attachmentLoadingRef.current.delete(attachmentId);
@@ -57165,43 +57036,51 @@ function ChatMeWorkspace() {
 		try {
 			const queueSnapshot = [...outboxQueue];
 			for (const item of queueSnapshot) {
-				let resolvedDataUrl = item.mediaDataUrl;
-				if (item.attachmentId && !resolvedDataUrl) resolvedDataUrl = attachmentCacheRef.current[item.attachmentId] || await loadQueuedMediaBlob(item.attachmentId) || void 0;
 				if (fbUser) {
-					if (item.attachmentId && resolvedDataUrl) {
+					if (item.attachmentId && item.mediaDataUrl) {
 						const attRef = Ye(db, "conversations", item.conversationId, "attachments", item.attachmentId);
-						const byteSize = Math.min(15e6, Math.max(1, Math.round(item.mediaSize || resolvedDataUrl.length)));
-						if (resolvedDataUrl.length > 45e4) {
-							const chunks = splitPayloadIntoChunks(resolvedDataUrl, MAX_INLINE_DATA_URL_LENGTH);
-							for (let idx = 0; idx < chunks.length; idx++) await setDoc(Ye(db, "conversations", item.conversationId, "attachments", item.attachmentId, "chunks", String(idx)), {
-								index: idx,
-								senderId: userProfile.uid,
-								chunkData: chunks[idx],
-								createdAt: serverTimestamp()
-							});
+						const rawByteSize = Math.min(25e6, Math.max(0, Math.round(item.mediaSize || item.mediaDataUrl.length)));
+						if (item.mediaDataUrl.length <= 45e4) await setDoc(attRef, {
+							id: item.attachmentId,
+							conversationId: item.conversationId,
+							senderId: userProfile.uid,
+							mimeType: (item.mediaMime || "application/octet-stream").slice(0, 120),
+							fileName: (item.mediaName || "attachment").slice(0, 200),
+							dataUrl: item.mediaDataUrl,
+							byteSize: Math.min(6e5, rawByteSize),
+							createdAt: serverTimestamp()
+						});
+						else {
+							const chunks = splitDataUrlIntoChunks(item.mediaDataUrl);
 							await setDoc(attRef, {
 								id: item.attachmentId,
 								conversationId: item.conversationId,
 								senderId: userProfile.uid,
-								mimeType: item.mediaMime || "application/octet-stream",
-								fileName: item.mediaName || "attachment",
+								mimeType: (item.mediaMime || "application/octet-stream").slice(0, 120),
+								fileName: (item.mediaName || "attachment").slice(0, 200),
 								dataUrl: "",
 								chunkCount: chunks.length,
-								byteSize,
+								byteSize: rawByteSize,
 								createdAt: serverTimestamp()
 							});
-						} else await setDoc(attRef, {
-							id: item.attachmentId,
-							conversationId: item.conversationId,
-							senderId: userProfile.uid,
-							mimeType: item.mediaMime || "application/octet-stream",
-							fileName: item.mediaName || "attachment",
-							dataUrl: resolvedDataUrl,
-							chunkCount: 0,
-							byteSize,
-							createdAt: serverTimestamp()
-						});
-						attachmentCacheRef.current[item.attachmentId] = resolvedDataUrl;
+							for (let idx = 0; idx < chunks.length; idx += 5) {
+								const slice = chunks.slice(idx, idx + 5);
+								await Promise.all(slice.map((chunkData, offset) => {
+									const chunkIndex = idx + offset;
+									const chunkId = `chunk_${chunkIndex}`;
+									return setDoc(Ye(db, "conversations", item.conversationId, "attachments", item.attachmentId, "chunks", chunkId), {
+										id: chunkId,
+										attachmentId: item.attachmentId,
+										conversationId: item.conversationId,
+										senderId: userProfile.uid,
+										chunkIndex,
+										data: chunkData,
+										createdAt: serverTimestamp()
+									});
+								}));
+							}
+						}
+						attachmentCacheRef.current[item.attachmentId] = item.mediaDataUrl;
 					}
 					const msgPayload = {
 						id: item.clientMsgId,
@@ -57230,15 +57109,24 @@ function ChatMeWorkspace() {
 						mediaName: item.mediaName,
 						mediaDurationSec: item.mediaDurationSec
 					});
-					await updateDoc(Ye(db, "conversations", item.conversationId), {
-						lastMessageText: previewText.slice(0, 400),
-						lastMessageSenderId: userProfile.uid,
-						lastMessageAt: serverTimestamp(),
-						[`unreadCounts.${item.recipientUid}`]: increment(1),
-						[`unreadCounts.${userProfile.uid}`]: 0,
-						[`incomingCounts.${item.recipientUid}`]: increment(1),
-						updatedAt: serverTimestamp()
-					});
+					const convRef = Ye(db, "conversations", item.conversationId);
+					try {
+						await updateDoc(convRef, {
+							lastMessageText: previewText.slice(0, 400),
+							lastMessageSenderId: userProfile.uid,
+							lastMessageAt: serverTimestamp(),
+							[`unreadCounts.${item.recipientUid}`]: increment(1),
+							[`receivedCounts.${item.recipientUid}`]: increment(1),
+							updatedAt: serverTimestamp()
+						});
+					} catch {
+						await updateDoc(convRef, {
+							lastMessageText: previewText.slice(0, 400),
+							lastMessageSenderId: userProfile.uid,
+							lastMessageAt: serverTimestamp(),
+							updatedAt: serverTimestamp()
+						});
+					}
 				} else {
 					await new Promise((r) => setTimeout(r, 150));
 					setMessagesByConv((prev) => ({
@@ -57257,7 +57145,7 @@ function ChatMeWorkspace() {
 							mediaSize: item.mediaSize,
 							mediaOriginalSize: item.mediaOriginalSize,
 							mediaDurationSec: item.mediaDurationSec,
-							mediaDataUrl: resolvedDataUrl,
+							mediaDataUrl: item.mediaDataUrl,
 							replyTo: item.replyTo,
 							forwarded: item.forwarded,
 							encryptionVersion: 0,
@@ -57282,7 +57170,7 @@ function ChatMeWorkspace() {
 								mediaSize: item.mediaSize,
 								mediaOriginalSize: item.mediaOriginalSize,
 								mediaDurationSec: item.mediaDurationSec,
-								mediaDataUrl: resolvedDataUrl,
+								mediaDataUrl: item.mediaDataUrl,
 								replyTo: item.replyTo,
 								forwarded: item.forwarded,
 								encryptionVersion: 0,
@@ -57294,7 +57182,6 @@ function ChatMeWorkspace() {
 						}));
 					}, 450);
 				}
-				if (item.attachmentId) deleteQueuedMediaBlob(item.attachmentId);
 				setOutboxQueue((prev) => prev.filter((q) => q.clientMsgId !== item.clientMsgId));
 			}
 		} catch (err) {
@@ -57317,29 +57204,517 @@ function ChatMeWorkspace() {
 		outboxQueue.length,
 		flushOutbox
 	]);
+	const cleanupCallResources = (0, import_react.useCallback)(() => {
+		stopRingtone();
+		stopRingbackTone();
+		if (callTimeoutRef.current) {
+			clearTimeout(callTimeoutRef.current);
+			callTimeoutRef.current = null;
+		}
+		if (pcRef.current) {
+			try {
+				pcRef.current.onicecandidate = null;
+				pcRef.current.ontrack = null;
+				pcRef.current.oniceconnectionstatechange = null;
+				pcRef.current.onconnectionstatechange = null;
+				pcRef.current.close();
+			} catch {}
+			pcRef.current = null;
+		}
+		if (localStreamRef.current) {
+			localStreamRef.current.getTracks().forEach((t) => t.stop());
+			localStreamRef.current = null;
+		}
+		pendingIceCandidatesRef.current = [];
+		processedCandidateIdsRef.current.clear();
+		appliedAnswerCallIdRef.current = null;
+		iceRestartAttemptedRef.current = false;
+		setLocalStream(null);
+		setRemoteStream(null);
+		setCallMediaState("idle");
+		setIsMuted(false);
+		setIsCameraOff(false);
+	}, []);
+	const attachPeerConnectionHandlers = (0, import_react.useCallback)((pc, incomingStream, isCallerRole) => {
+		const addRemoteTrack = (track) => {
+			if (!incomingStream.getTracks().some((t) => t.id === track.id)) incomingStream.addTrack(track);
+			track.onunmute = () => {
+				setRemoteStream(new MediaStream(incomingStream.getTracks()));
+			};
+			track.onended = () => {
+				setRemoteStream(new MediaStream(incomingStream.getTracks()));
+			};
+			setRemoteStream(new MediaStream(incomingStream.getTracks()));
+		};
+		pc.ontrack = (event) => {
+			if (event.streams && event.streams.length > 0) event.streams[0].getTracks().forEach(addRemoteTrack);
+			if (event.track) addRemoteTrack(event.track);
+		};
+		const syncConnectionState = () => {
+			const ice = pc.iceConnectionState;
+			const conn = pc.connectionState;
+			if (ice === "connected" || ice === "completed" || conn === "connected") {
+				setCallMediaState("connected");
+				setCallError(null);
+			} else if (ice === "disconnected") setCallMediaState("reconnecting");
+			else if (ice === "failed" || conn === "failed") {
+				if (isCallerRole && !iceRestartAttemptedRef.current && typeof pc.restartIce === "function") {
+					iceRestartAttemptedRef.current = true;
+					setCallMediaState("reconnecting");
+					try {
+						pc.restartIce();
+					} catch {}
+				} else {
+					setCallMediaState("failed");
+					setCallError("Media connection was blocked between networks. Ensure both devices allow mic/camera or configure a TURN server.");
+				}
+			} else if (ice === "checking" || ice === "new" || conn === "connecting") setCallMediaState((cur) => cur === "connected" ? cur : "connecting");
+		};
+		pc.oniceconnectionstatechange = syncConnectionState;
+		pc.onconnectionstatechange = syncConnectionState;
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (!authReady || !fbUser || !fbUser.emailVerified) return;
+		const uid = fbUser.uid;
+		return onSnapshot(query(collection(db, "calls"), where("participantIds", "array-contains", uid), limit(40)), (snapshot) => {
+			const nowMs = Date.now();
+			const docs = snapshot.docs.map((d) => {
+				const data = d.data();
+				return {
+					id: d.id,
+					conversationId: String(data.conversationId || ""),
+					participantIds: Array.isArray(data.participantIds) ? data.participantIds : [],
+					callerUid: String(data.callerUid || ""),
+					callerName: String(data.callerName || "ChatMe User"),
+					callerPhotoUrl: String(data.callerPhotoUrl || ""),
+					calleeUid: String(data.calleeUid || ""),
+					calleeName: String(data.calleeName || "ChatMe User"),
+					calleePhotoUrl: String(data.calleePhotoUrl || ""),
+					callType: data.callType || "AUDIO",
+					status: data.status || "ENDED",
+					offer: data.offer,
+					answer: data.answer,
+					createdAt: tsToIso(data.createdAt),
+					updatedAt: tsToIso(data.updatedAt),
+					endedAt: data.endedAt ? tsToIso(data.endedAt) : void 0
+				};
+			});
+			const currentActive = activeCallRef.current;
+			if (currentActive) {
+				const updated = docs.find((c) => c.id === currentActive.id);
+				if (!updated) {
+					cleanupCallResources();
+					setActiveCall(null);
+					return;
+				}
+				setActiveCall(updated);
+				if (updated.status === "CONNECTED") {
+					stopRingtone();
+					stopRingbackTone();
+					if (callTimeoutRef.current) {
+						clearTimeout(callTimeoutRef.current);
+						callTimeoutRef.current = null;
+					}
+					if (updated.callerUid === uid && updated.answer && pcRef.current && appliedAnswerCallIdRef.current !== updated.id && pcRef.current.signalingState === "have-local-offer") {
+						appliedAnswerCallIdRef.current = updated.id;
+						pcRef.current.setRemoteDescription(new RTCSessionDescription(updated.answer)).then(async () => {
+							const queued = [...pendingIceCandidatesRef.current];
+							pendingIceCandidatesRef.current = [];
+							for (const cand of queued) await pcRef.current?.addIceCandidate(new RTCIceCandidate(cand)).catch(() => void 0);
+						}).catch(() => {
+							appliedAnswerCallIdRef.current = null;
+						});
+					}
+				} else if (updated.status === "ENDED" || updated.status === "DECLINED" || updated.status === "MISSED") {
+					cleanupCallResources();
+					if (callCleanupTimerRef.current) clearTimeout(callCleanupTimerRef.current);
+					callCleanupTimerRef.current = setTimeout(() => {
+						setActiveCall((cur) => cur?.id === updated.id ? null : cur);
+					}, 1400);
+				}
+				return;
+			}
+			const incoming = docs.filter((c) => {
+				if (c.calleeUid !== uid || c.status !== "RINGING") return false;
+				const ageMs = nowMs - Date.parse(c.updatedAt);
+				return Number.isNaN(ageMs) || ageMs < 9e4;
+			}).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+			if (incoming) {
+				if (callCleanupTimerRef.current) {
+					clearTimeout(callCleanupTimerRef.current);
+					callCleanupTimerRef.current = null;
+				}
+				setCallError(null);
+				setActiveCall(incoming);
+				startIncomingRingtone();
+				if (typeof document === "undefined" || document.visibilityState !== "visible" || !document.hasFocus()) showOutsideNotification({
+					title: `Incoming ${incoming.callType === "VIDEO" ? "Video" : "Voice"} Call`,
+					body: `${incoming.callerName} is calling you on ChatMe`,
+					tag: `chatme-call-${incoming.id}`,
+					requireInteraction: true,
+					vibrate: [
+						300,
+						150,
+						300,
+						150,
+						300
+					],
+					data: {
+						conversationId: incoming.conversationId,
+						callId: incoming.id
+					}
+				});
+			}
+		}, () => void 0);
+	}, [
+		authReady,
+		fbUser,
+		cleanupCallResources
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!fbUser || !activeCall?.id) return;
+		const uid = fbUser.uid;
+		return onSnapshot(query(collection(db, "calls", activeCall.id, "candidates"), limit(120)), (snapshot) => {
+			for (const d of snapshot.docs) {
+				if (processedCandidateIdsRef.current.has(d.id)) continue;
+				const data = d.data();
+				if (String(data.senderId) === uid) continue;
+				processedCandidateIdsRef.current.add(d.id);
+				const candidateInit = {
+					candidate: String(data.candidate || ""),
+					sdpMid: data.sdpMid === null || data.sdpMid === void 0 ? null : String(data.sdpMid),
+					sdpMLineIndex: typeof data.sdpMLineIndex === "number" ? data.sdpMLineIndex : null
+				};
+				const pc = pcRef.current;
+				if (pc && pc.remoteDescription) pc.addIceCandidate(new RTCIceCandidate(candidateInit)).catch(() => void 0);
+				else pendingIceCandidatesRef.current.push(candidateInit);
+			}
+		}, () => void 0);
+	}, [fbUser, activeCall?.id]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			cleanupCallResources();
+			if (callCleanupTimerRef.current) clearTimeout(callCleanupTimerRef.current);
+		};
+	}, [cleanupCallResources]);
+	const handleStartCall = async (callType) => {
+		if (!userProfile || !activeConversation) return;
+		unlockAudio();
+		setCallError(null);
+		if (activeCall) {
+			setCallError("You are already in a call.");
+			return;
+		}
+		if (isDemoMode && !fbUser) {
+			const demoCallId = makeClientId("call");
+			const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+			const demoCall = {
+				id: demoCallId,
+				conversationId: activeConversation.id,
+				participantIds: [userProfile.uid, activeConversation.peerUid].sort(),
+				callerUid: userProfile.uid,
+				callerName: userProfile.displayName,
+				callerPhotoUrl: userProfile.photoUrl,
+				calleeUid: activeConversation.peerUid,
+				calleeName: activeConversation.peerName,
+				calleePhotoUrl: activeConversation.peerPhotoUrl,
+				callType,
+				status: "RINGING",
+				createdAt: nowIso,
+				updatedAt: nowIso
+			};
+			setCallMediaState("connecting");
+			setActiveCall(demoCall);
+			startRingbackTone();
+			setTimeout(() => {
+				stopRingbackTone();
+				setCallMediaState("connected");
+				setActiveCall((cur) => cur?.id === demoCallId ? {
+					...cur,
+					status: "CONNECTED",
+					updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+				} : cur);
+			}, 2e3);
+			return;
+		}
+		if (!fbUser) return;
+		if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+			setCallError("Voice and video calls are not supported on this browser.");
+			return;
+		}
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					autoGainControl: true
+				},
+				video: callType === "VIDEO" ? {
+					facingMode: "user",
+					width: { ideal: 1280 },
+					height: { ideal: 720 }
+				} : false
+			});
+		} catch {
+			setCallError(callType === "VIDEO" ? "Camera or microphone permission was denied. Please allow access to call." : "Microphone permission was denied. Please allow microphone access to call.");
+			return;
+		}
+		const callId = makeClientId("call");
+		const pc = new RTCPeerConnection(rtcConfigRef.current);
+		pcRef.current = pc;
+		localStreamRef.current = stream;
+		iceRestartAttemptedRef.current = false;
+		setLocalStream(stream);
+		setCallMediaState("connecting");
+		setIsMuted(false);
+		setIsCameraOff(false);
+		const incomingStream = new MediaStream();
+		setRemoteStream(incomingStream);
+		stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+		attachPeerConnectionHandlers(pc, incomingStream, true);
+		let callDocReady = false;
+		const queuedLocalCandidates = [];
+		const writeLocalCandidate = (cand) => {
+			setDoc(Ye(db, "calls", callId, "candidates", cand.id), {
+				id: cand.id,
+				callId,
+				senderId: userProfile.uid,
+				candidate: cand.candidate,
+				sdpMid: cand.sdpMid,
+				sdpMLineIndex: cand.sdpMLineIndex,
+				createdAt: serverTimestamp()
+			}).catch(() => void 0);
+		};
+		pc.onicecandidate = (event) => {
+			if (!event.candidate || !event.candidate.candidate) return;
+			const payload = {
+				id: makeClientId("ice"),
+				candidate: event.candidate.candidate,
+				sdpMid: event.candidate.sdpMid ?? null,
+				sdpMLineIndex: event.candidate.sdpMLineIndex ?? null
+			};
+			if (callDocReady) writeLocalCandidate(payload);
+			else queuedLocalCandidates.push(payload);
+		};
+		try {
+			const offer = await pc.createOffer({
+				offerToReceiveAudio: true,
+				offerToReceiveVideo: callType === "VIDEO"
+			});
+			await pc.setLocalDescription(offer);
+			const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+			const participants = [userProfile.uid, activeConversation.peerUid].sort();
+			const newCall = {
+				id: callId,
+				conversationId: activeConversation.id,
+				participantIds: participants,
+				callerUid: userProfile.uid,
+				callerName: userProfile.displayName.trim().slice(0, 80) || "ChatMe User",
+				callerPhotoUrl: (userProfile.photoUrl || "").slice(0, 1024),
+				calleeUid: activeConversation.peerUid,
+				calleeName: activeConversation.peerName.trim().slice(0, 80) || "ChatMe Contact",
+				calleePhotoUrl: (activeConversation.peerPhotoUrl || "").slice(0, 1024),
+				callType,
+				status: "RINGING",
+				offer: {
+					type: "offer",
+					sdp: offer.sdp || ""
+				},
+				createdAt: nowIso,
+				updatedAt: nowIso
+			};
+			setActiveCall(newCall);
+			startRingbackTone();
+			await setDoc(Ye(db, "calls", callId), {
+				id: callId,
+				conversationId: activeConversation.id,
+				participantIds: participants,
+				callerUid: userProfile.uid,
+				callerName: newCall.callerName,
+				callerPhotoUrl: newCall.callerPhotoUrl,
+				calleeUid: activeConversation.peerUid,
+				calleeName: newCall.calleeName,
+				calleePhotoUrl: newCall.calleePhotoUrl,
+				callType,
+				status: "RINGING",
+				offer: {
+					type: "offer",
+					sdp: offer.sdp || ""
+				},
+				createdAt: serverTimestamp(),
+				updatedAt: serverTimestamp()
+			});
+			callDocReady = true;
+			for (const cand of queuedLocalCandidates) writeLocalCandidate(cand);
+			queuedLocalCandidates.length = 0;
+			callTimeoutRef.current = setTimeout(() => {
+				if (activeCallRef.current?.id === callId && activeCallRef.current.status === "RINGING") updateDoc(Ye(db, "calls", callId), {
+					status: "MISSED",
+					endedAt: serverTimestamp(),
+					updatedAt: serverTimestamp()
+				}).catch(() => void 0);
+			}, 45e3);
+		} catch (err) {
+			cleanupCallResources();
+			setActiveCall(null);
+			setCallError(err instanceof Error ? err.message : "Unable to start call.");
+		}
+	};
+	const handleAcceptCall = async () => {
+		const call = activeCallRef.current;
+		if (!call || !userProfile) return;
+		unlockAudio();
+		stopRingtone();
+		setCallError(null);
+		if (isDemoMode && !fbUser) {
+			setCallMediaState("connected");
+			setActiveCall((cur) => cur ? {
+				...cur,
+				status: "CONNECTED"
+			} : cur);
+			return;
+		}
+		if (!fbUser || !call.offer) return;
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					autoGainControl: true
+				},
+				video: call.callType === "VIDEO" ? {
+					facingMode: "user",
+					width: { ideal: 1280 },
+					height: { ideal: 720 }
+				} : false
+			});
+		} catch {
+			setCallError("Permission denied for microphone/camera.");
+			return;
+		}
+		const pc = new RTCPeerConnection(rtcConfigRef.current);
+		pcRef.current = pc;
+		localStreamRef.current = stream;
+		iceRestartAttemptedRef.current = false;
+		setLocalStream(stream);
+		setCallMediaState("connecting");
+		setIsMuted(false);
+		setIsCameraOff(false);
+		const incomingStream = new MediaStream();
+		setRemoteStream(incomingStream);
+		stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+		attachPeerConnectionHandlers(pc, incomingStream, false);
+		pc.onicecandidate = (event) => {
+			if (!event.candidate || !event.candidate.candidate) return;
+			const candId = makeClientId("ice");
+			setDoc(Ye(db, "calls", call.id, "candidates", candId), {
+				id: candId,
+				callId: call.id,
+				senderId: userProfile.uid,
+				candidate: event.candidate.candidate,
+				sdpMid: event.candidate.sdpMid ?? null,
+				sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
+				createdAt: serverTimestamp()
+			}).catch(() => void 0);
+		};
+		try {
+			await pc.setRemoteDescription(new RTCSessionDescription(call.offer));
+			const queued = [...pendingIceCandidatesRef.current];
+			pendingIceCandidatesRef.current = [];
+			for (const cand of queued) await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => void 0);
+			const answer = await pc.createAnswer();
+			await pc.setLocalDescription(answer);
+			await updateDoc(Ye(db, "calls", call.id), {
+				status: "CONNECTED",
+				answer: {
+					type: "answer",
+					sdp: answer.sdp || ""
+				},
+				updatedAt: serverTimestamp()
+			});
+		} catch (err) {
+			cleanupCallResources();
+			setCallError(err instanceof Error ? err.message : "Unable to answer call.");
+		}
+	};
+	const handleDeclineCall = async () => {
+		const call = activeCallRef.current;
+		cleanupCallResources();
+		setActiveCall(null);
+		if (!call || !fbUser) return;
+		try {
+			await updateDoc(Ye(db, "calls", call.id), {
+				status: "DECLINED",
+				endedAt: serverTimestamp(),
+				updatedAt: serverTimestamp()
+			});
+		} catch {}
+	};
+	const handleEndCall = async () => {
+		const call = activeCallRef.current;
+		cleanupCallResources();
+		setActiveCall(null);
+		if (!call || !fbUser) return;
+		try {
+			await updateDoc(Ye(db, "calls", call.id), {
+				status: "ENDED",
+				endedAt: serverTimestamp(),
+				updatedAt: serverTimestamp()
+			});
+		} catch {}
+	};
+	const handleToggleMute = () => {
+		const stream = localStreamRef.current;
+		if (!stream) return;
+		const nextMuted = !isMuted;
+		stream.getAudioTracks().forEach((t) => {
+			t.enabled = !nextMuted;
+		});
+		setIsMuted(nextMuted);
+	};
+	const handleToggleCamera = () => {
+		const stream = localStreamRef.current;
+		if (!stream) return;
+		const nextOff = !isCameraOff;
+		stream.getVideoTracks().forEach((t) => {
+			t.enabled = !nextOff;
+		});
+		setIsCameraOff(nextOff);
+	};
 	const handleGoogleSignIn = async () => {
+		unlockAudio();
 		setIsSigningIn(true);
 		setAuthError(null);
 		try {
 			await signInWithGoogleNativeOrWeb(auth, googleProvider);
 		} catch (err) {
-			setAuthError(err instanceof Error ? err.message : "Google Sign-In failed.");
+			if ((typeof err === "object" && err !== null && "code" in err ? String(err.code || "") : "") === "auth/web-storage-unsupported") try {
+				await signInWithRedirect(auth, googleProvider);
+				return;
+			} catch (redirectErr) {
+				setAuthError(mapAuthErrorMessage(redirectErr));
+			}
+			else setAuthError(mapAuthErrorMessage(err));
 		} finally {
 			setIsSigningIn(false);
 		}
 	};
-	const handleGoogleRedirectSignIn = async () => {
+	const handleGoogleRedirectFallback = async () => {
+		unlockAudio();
 		setIsSigningIn(true);
 		setAuthError(null);
 		try {
 			await signInWithRedirect(auth, googleProvider);
 		} catch (err) {
-			setAuthError(err instanceof Error ? err.message : "Google redirect sign-in failed.");
+			setAuthError(mapAuthErrorMessage(err));
 			setIsSigningIn(false);
 		}
 	};
 	const handleSignOut = async () => {
-		await handleEndCall();
+		cleanupCallResources();
+		setActiveCall(null);
 		if (fbUser) {
 			try {
 				await updateDoc(Ye(db, "presence", fbUser.uid), {
@@ -57348,9 +57723,8 @@ function ChatMeWorkspace() {
 					updatedAt: serverTimestamp()
 				});
 			} catch {}
-			await signOut(auth);
-			await signOutNativeIfNeeded();
-		}
+			await Promise.all([signOut(auth), signOutNativeIfNeeded()]);
+		} else await signOutNativeIfNeeded();
 		setIsDemoMode(false);
 		setUserProfile(null);
 		setActiveConvId(null);
@@ -57361,18 +57735,13 @@ function ChatMeWorkspace() {
 		setMessagesByConv({});
 	};
 	const handleSelectConversation = (convId, targetMsgId) => {
-		unlockAudioEngine();
+		unlockAudio();
 		setActiveConvId(convId);
 		setJumpToMessageId(targetMsgId || null);
-		setIncomingToast((prev) => prev?.convId === convId ? null : prev);
 		setConversations((prev) => prev.map((c) => c.id === convId ? {
 			...c,
 			unreadCount: 0
 		} : c));
-		if (fbUser && !effectiveOffline) updateDoc(Ye(db, "conversations", convId), {
-			[`unreadCounts.${fbUser.uid}`]: 0,
-			updatedAt: serverTimestamp()
-		}).catch(() => void 0);
 	};
 	const handleSyncContactEmail = async (rawEmail) => {
 		const email = normalizeEmail(rawEmail);
@@ -57661,13 +58030,14 @@ function ChatMeWorkspace() {
 		conversations
 	]);
 	const handleStartChatWithContact = async (contact) => {
+		unlockAudio();
 		const convId = await ensureConversationForPeer({
 			uid: contact.contactUid,
 			displayName: contact.displayName,
 			email: contact.email,
 			photoUrl: contact.photoUrl
 		});
-		handleSelectConversation(convId);
+		setActiveConvId(convId);
 		setActiveTab("chats");
 	};
 	const handleSaveProfile = async (updates, nextDiscoverable) => {
@@ -57722,26 +58092,21 @@ function ChatMeWorkspace() {
 		}
 	};
 	const handleTogglePush = async () => {
-		if (typeof Notification === "undefined") return;
-		const granted = await Notification.requestPermission() === "granted";
+		const granted = await requestOutsideNotificationPermission() === "granted";
 		setPushEnabled(granted);
-		if (granted) new Notification("ChatMe Notifications Enabled", { body: "You will receive alerts for incoming BiroBlue messages." });
+		if (granted) showOutsideNotification({
+			title: "ChatMe Notifications Enabled",
+			body: "You will now receive outside alerts for voice calls, video calls, and messages.",
+			tag: "chatme-notif-enabled"
+		});
 	};
 	const dispatchMessageToConversation = (0, import_react.useCallback)(async (targetConvId, recipientUid, payload) => {
 		if (!userProfile) return;
-		unlockAudioEngine();
 		const clientMsgId = makeClientId("msg");
 		const attachmentId = payload.media ? makeClientId("att") : void 0;
 		const nowIso = (/* @__PURE__ */ new Date()).toISOString();
 		const msgType = payload.media ? payload.media.type : "TEXT";
-		if (attachmentId && payload.media?.dataUrl) {
-			attachmentCacheRef.current[attachmentId] = payload.media.dataUrl;
-			setAttachmentStatuses((prev) => ({
-				...prev,
-				[attachmentId]: "loaded"
-			}));
-			if (payload.media.dataUrl.length > 5e4) saveQueuedMediaBlob(attachmentId, payload.media.dataUrl);
-		}
+		if (attachmentId && payload.media?.dataUrl) attachmentCacheRef.current[attachmentId] = payload.media.dataUrl;
 		const optimisticMsg = {
 			id: clientMsgId,
 			clientMsgId,
@@ -57794,8 +58159,7 @@ function ChatMeWorkspace() {
 			nextRetryAt: Date.now()
 		}));
 		if (isDemoMode && !effectiveOffline && !payload.forwarded) {
-			const peer = contacts.find((c) => c.contactUid === recipientUid);
-			if (peer?.online && msgType === "TEXT" && payload.body.trim()) {
+			if (contacts.find((c) => c.contactUid === recipientUid)?.online && msgType === "TEXT" && payload.body.trim()) {
 				setTimeout(() => {
 					setTypingByConv((prev) => ({
 						...prev,
@@ -57808,7 +58172,6 @@ function ChatMeWorkspace() {
 						[targetConvId]: false
 					}));
 					const replyTime = (/* @__PURE__ */ new Date()).toISOString();
-					const replyBody = `Got it: "${payload.body.slice(0, 60)}" — received clearly on ChatMe!`;
 					const replyMsg = {
 						id: makeClientId("reply"),
 						clientMsgId: makeClientId("reply"),
@@ -57816,26 +58179,26 @@ function ChatMeWorkspace() {
 						senderId: recipientUid,
 						senderDeviceId: "peer",
 						type: "TEXT",
-						body: replyBody,
+						body: `Got it: "${payload.body.slice(0, 60)}" — received clearly on ChatMe!`,
 						encryptionVersion: 0,
 						status: activeConvIdRef.current === targetConvId ? "READ" : "DELIVERED",
 						createdAt: replyTime,
 						deliveredAt: replyTime,
 						readAt: activeConvIdRef.current === targetConvId ? replyTime : void 0
 					};
+					if (soundEnabledRef.current) playMessageSound();
 					setMessagesByConv((prev) => ({
 						...prev,
 						[targetConvId]: upsertChatMessage(prev[targetConvId] || [], replyMsg)
 					}));
 					setConversations((prev) => prev.map((c) => c.id === targetConvId ? {
 						...c,
-						lastMessageText: replyBody,
+						lastMessageText: replyMsg.body,
 						lastMessageAt: replyTime,
 						lastMessageSenderId: recipientUid,
-						unreadCount: activeConvIdRef.current === targetConvId ? 0 : c.unreadCount + 1,
-						receivedCount: (c.receivedCount ?? 0) + 1
-					} : c).sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)));
-					showIncomingNotification(targetConvId, peer.displayName, replyBody);
+						unreadCount: activeConvIdRef.current === targetConvId ? 0 : (c.unreadCount || 0) + 1,
+						receivedCount: (c.receivedCount || 0) + 1
+					} : c));
 				}, 1700);
 			}
 		}
@@ -57844,8 +58207,7 @@ function ChatMeWorkspace() {
 		deviceId,
 		isDemoMode,
 		effectiveOffline,
-		contacts,
-		showIncomingNotification
+		contacts
 	]);
 	const handleSendMessage = async (payload) => {
 		if (!activeConversation) return;
@@ -57955,7 +58317,7 @@ function ChatMeWorkspace() {
 			});
 		}
 		if (targetUids.length === 1 && userProfile) {
-			handleSelectConversation(makeDirectConversationId(userProfile.uid, targetUids[0]));
+			setActiveConvId(makeDirectConversationId(userProfile.uid, targetUids[0]));
 			setActiveTab("chats");
 		}
 	};
@@ -57970,7 +58332,7 @@ function ChatMeWorkspace() {
 		}).catch(() => void 0);
 	};
 	if (!authReady && !isDemoMode) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-		className: "min-h-dvh bg-[#F5F8FC] flex items-center justify-center p-6",
+		className: "min-h-screen bg-[#F5F8FC] flex items-center justify-center p-6",
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 			className: "text-sm font-medium text-[#0E4DA4]",
 			children: "Loading ChatMe..."
@@ -57978,14 +58340,14 @@ function ChatMeWorkspace() {
 	});
 	if (!userProfile) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SignInView, {
 		onGoogleSignIn: handleGoogleSignIn,
-		onGoogleRedirectSignIn: handleGoogleRedirectSignIn,
+		onGoogleRedirectSignIn: !isNativeMobileApp() ? () => void handleGoogleRedirectFallback() : void 0,
 		isSigningIn,
 		authError
 	});
 	const activeMessages = activeConvId ? messagesByConv[activeConvId] || [] : [];
 	const outboxForActiveChat = activeConvId ? outboxQueue.filter((q) => q.conversationId === activeConvId).length : 0;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "h-dvh w-full flex bg-[#F5F8FC] overflow-hidden relative",
+		className: "h-dvh w-full flex bg-[#F5F8FC] overflow-hidden",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sidebar, {
 				user: userProfile,
@@ -57998,13 +58360,6 @@ function ChatMeWorkspace() {
 				directoryUsers,
 				contactRequests,
 				activeConversationId: activeConvId,
-				totalUnreadMessages: totalUnread,
-				totalReceivedMessages: totalReceived,
-				soundEnabled,
-				onToggleSound: () => {
-					unlockAudioEngine();
-					setSoundEnabled((v) => !v);
-				},
 				onSelectConversation: handleSelectConversation,
 				onStartChatWithContact: handleStartChatWithContact,
 				onSyncContactEmail: handleSyncContactEmail,
@@ -58017,6 +58372,10 @@ function ChatMeWorkspace() {
 				outboxCount: outboxQueue.length,
 				pushEnabled,
 				onTogglePush: handleTogglePush,
+				soundEnabled,
+				onToggleSound: () => setSoundEnabled((v) => !v),
+				totalUnreadMessages: totalUnreadCount,
+				totalReceivedMessages: totalReceivedCount,
 				onOpenMobileModal: () => setMobileModalOpen(true),
 				onSignOut: handleSignOut,
 				isDemoMode
@@ -58026,72 +58385,38 @@ function ChatMeWorkspace() {
 				conversation: activeConversation,
 				peerContact: activePeerContact,
 				messages: activeMessages,
-				attachmentStatuses,
 				isPeerTyping: activeConvId ? Boolean(typingByConv[activeConvId]) : false,
 				isOffline: effectiveOffline,
 				outboxCountForChat: outboxForActiveChat,
 				jumpToMessageId,
 				onClearJumpToMessage: () => setJumpToMessageId(null),
 				onBack: () => setActiveConvId(null),
-				onStartCall: (mode) => void handleStartCall(mode),
 				onSendMessage: handleSendMessage,
 				onEditMessage: handleEditMessage,
 				onDeleteForMe: handleDeleteForMe,
 				onDeleteForEveryone: handleDeleteForEveryone,
 				onToggleReaction: handleToggleReaction,
 				onOpenForward: (msg) => setForwardingMessage(msg),
-				onRequestHydrateAttachment: (cid, aid, retry) => void handleRequestHydrateAttachment(cid, aid, retry),
+				onRequestHydrateAttachment: (cid, aid) => void handleRequestHydrateAttachment(cid, aid),
+				attachmentErrors,
+				onStartCall: (type) => void handleStartCall(type),
 				onTypingChange: handleTypingChange,
 				onFlushOutbox: () => void flushOutbox()
-			}),
-			incomingToast && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				role: "status",
-				"aria-live": "polite",
-				className: "fixed top-3 right-3 left-3 sm:left-auto sm:w-88 z-40 rounded-2xl bg-[#0E4DA4] text-white shadow-xl border border-white/15 px-3.5 py-2.5 flex items-center gap-3 safe-pt",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => {
-						handleSelectConversation(incomingToast.convId);
-						setActiveTab("chats");
-						setIncomingToast(null);
-					},
-					className: "flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0",
-						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-4 h-4 text-white" })
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "min-w-0 flex-1",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-xs font-bold truncate",
-							children: incomingToast.senderName
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "block text-[11px] text-white/85 truncate",
-							children: incomingToast.preview
-						})]
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-					type: "button",
-					onClick: () => setIncomingToast(null),
-					"aria-label": "Dismiss notification",
-					className: "w-8 h-8 rounded-lg flex items-center justify-center text-white/80 hover:bg-white/15 shrink-0 cursor-pointer",
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
-				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CallOverlay, {
 				call: activeCall,
 				currentUid: userProfile.uid,
 				localStream,
 				remoteStream,
-				connectionState: callConnState,
-				callError,
-				isMuted: isCallMuted,
+				mediaState: callMediaState,
+				isMuted,
 				isCameraOff,
+				callError,
 				onAccept: () => void handleAcceptCall(),
 				onDecline: () => void handleDeclineCall(),
 				onEnd: () => void handleEndCall(),
 				onToggleMute: handleToggleMute,
 				onToggleCamera: handleToggleCamera,
-				onSwitchCamera: () => void handleSwitchCamera(),
 				onDismissError: () => setCallError(null)
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ForwardModal, {

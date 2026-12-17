@@ -405,7 +405,7 @@ export function Sidebar({
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto">
+      <div key={activeTab} className="flex-1 overflow-y-auto animate-chatme-screen-in">
         {activeTab === 'chats' && (
           <div>
             <div className="divide-y divide-slate-100">

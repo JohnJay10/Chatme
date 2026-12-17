@@ -10,9 +10,23 @@ export interface PreparedMediaPayload {
   durationSec?: number;
 }
 
-export const MAX_INLINE_DATA_URL_LENGTH = 450_000;
+export const INLINE_ATTACHMENT_MAX_CHARS = 450_000;
+export const MAX_INLINE_DATA_URL_LENGTH = INLINE_ATTACHMENT_MAX_CHARS;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB uncompressed original photo limit
 const MAX_MEDIA_BYTES = 520_000;
+
+export function splitDataUrlIntoChunks(
+  dataUrl: string,
+  chunkSize = INLINE_ATTACHMENT_MAX_CHARS,
+): string[] {
+  if (!dataUrl) return [];
+  const safeSize = Math.max(1024, chunkSize);
+  const chunks: string[] = [];
+  for (let i = 0; i < dataUrl.length; i += safeSize) {
+    chunks.push(dataUrl.slice(i, i + safeSize));
+  }
+  return chunks;
+}
 
 export function estimateDataUrlBytes(dataUrl: string): number {
   const commaIdx = dataUrl.indexOf(',');
@@ -65,7 +79,7 @@ function readVideoDuration(src: string): Promise<number> {
  * Preserves the exact original photo without resizing or compression loss.
  * Normalizes missing mobile MIME headers so <img> renders reliably across Android & iOS.
  */
-export async function prepareImageFile(file: File): Promise<PreparedMediaPayload> {
+export async function prepareOriginalImageFile(file: File): Promise<PreparedMediaPayload> {
   if (file.size > MAX_IMAGE_BYTES) {
     throw new Error(
       `Photo is ${(file.size / (1024 * 1024)).toFixed(1)} MB. Uncompressed photos up to 10 MB are supported.`,
@@ -94,6 +108,8 @@ export async function prepareImageFile(file: File): Promise<PreparedMediaPayload
     originalBytes: byteSize,
   };
 }
+
+export const prepareImageFile = prepareOriginalImageFile;
 
 export async function prepareVideoFile(file: File): Promise<PreparedMediaPayload> {
   if (file.size > MAX_MEDIA_BYTES) {

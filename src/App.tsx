@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
-  signInWithPopup,
   signInWithRedirect,
   signOut,
   type User as FirebaseUser,
@@ -70,6 +69,14 @@ import {
   requestOutsideNotificationPermission,
   showOutsideNotification,
 } from './lib/notifications';
+import {
+  getMobilePlatformName,
+  initNativeMobileShell,
+  isNativeMobileApp,
+  registerNativeBackButton,
+  signInWithGoogleNativeOrWeb,
+  signOutNativeIfNeeded,
+} from './lib/nativeMobile';
 import { buildInitialDemoState, DEMO_DIRECTORY_CANDIDATES } from './lib/demoSeed';
 
 const DEMO_STORAGE_KEY = 'chatme_demo_workspace_v2';
@@ -282,6 +289,35 @@ function ChatMeWorkspace() {
   useEffect(() => {
     activeCallRef.current = activeCall;
   }, [activeCall]);
+
+  // Initialize Capacitor native mobile shell (StatusBar, SplashScreen) & Android hardware back button
+  const nativeBackHandlerRef = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    nativeBackHandlerRef.current = () => {
+      if (forwardingMessage) {
+        setForwardingMessage(null);
+        return true;
+      }
+      if (mobileModalOpen) {
+        setMobileModalOpen(false);
+        return true;
+      }
+      if (activeConvId) {
+        setActiveConvId(null);
+        return true;
+      }
+      if (activeTab !== 'chats') {
+        setActiveTab('chats');
+        return true;
+      }
+      return false;
+    };
+  }, [forwardingMessage, mobileModalOpen, activeConvId, activeTab]);
+
+  useEffect(() => {
+    void initNativeMobileShell();
+    return registerNativeBackButton(() => nativeBackHandlerRef.current());
+  }, []);
 
   // Fetch STUN/TURN ICE server configuration if configured on backend
   useEffect(() => {
@@ -545,18 +581,27 @@ function ChatMeWorkspace() {
 
         const devRef = doc(db, 'users', uid, 'devices', deviceId);
         const devSnap = await getDoc(devRef);
+        const mobilePlatform = getMobilePlatformName();
+        const devicePlatform =
+          mobilePlatform === 'android' ? 'ANDROID' : mobilePlatform === 'ios' ? 'IOS' : 'WEB';
+        const deviceLabel =
+          mobilePlatform === 'android'
+            ? 'ChatMe Android'
+            : mobilePlatform === 'ios'
+            ? 'ChatMe iOS'
+            : 'ChatMe Web';
         if (!devSnap.exists()) {
           await setDoc(devRef, {
             deviceId,
             userId: uid,
-            deviceName: 'ChatMe Web',
-            platform: 'WEB',
+            deviceName: deviceLabel,
+            platform: devicePlatform,
             lastActiveAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
         } else {
           await updateDoc(devRef, {
-            deviceName: 'ChatMe Web',
+            deviceName: deviceLabel,
             lastActiveAt: serverTimestamp(),
           });
         }
@@ -1979,17 +2024,13 @@ function ChatMeWorkspace() {
     setIsSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleNativeOrWeb(auth, googleProvider);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code || '')
           : '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/web-storage-unsupported'
-      ) {
+      if (code === 'auth/web-storage-unsupported') {
         try {
           await signInWithRedirect(auth, googleProvider);
           return;
@@ -2000,6 +2041,18 @@ function ChatMeWorkspace() {
         setAuthError(mapAuthErrorMessage(err));
       }
     } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleRedirectFallback = async () => {
+    unlockAudio();
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err) {
+      setAuthError(mapAuthErrorMessage(err));
       setIsSigningIn(false);
     }
   };
@@ -2017,7 +2070,9 @@ function ChatMeWorkspace() {
       } catch {
         // ignore
       }
-      await signOut(auth);
+      await Promise.all([signOut(auth), signOutNativeIfNeeded()]);
+    } else {
+      await signOutNativeIfNeeded();
     }
     setIsDemoMode(false);
     setUserProfile(null);
@@ -2786,6 +2841,9 @@ function ChatMeWorkspace() {
     return (
       <SignInView
         onGoogleSignIn={handleGoogleSignIn}
+        onGoogleRedirectSignIn={
+          !isNativeMobileApp() ? () => void handleGoogleRedirectFallback() : undefined
+        }
         isSigningIn={isSigningIn}
         authError={authError}
       />
@@ -2824,8 +2882,8 @@ function ChatMeWorkspace() {
         onTogglePush={handleTogglePush}
         soundEnabled={soundEnabled}
         onToggleSound={() => setSoundEnabled((v) => !v)}
-        totalUnreadCount={totalUnreadCount}
-        totalReceivedCount={totalReceivedCount}
+        totalUnreadMessages={totalUnreadCount}
+        totalReceivedMessages={totalReceivedCount}
         onOpenMobileModal={() => setMobileModalOpen(true)}
         onSignOut={handleSignOut}
         isDemoMode={isDemoMode}

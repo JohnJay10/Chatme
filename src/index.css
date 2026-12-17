@@ -28,3 +28,150 @@
 .safe-pt {
   padding-top: max(0.75rem, env(safe-area-inset-top));
 }
+
+@keyframes chatme-slide-next {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes chatme-slide-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes chatme-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes chatme-sheet-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes chatme-screen-in {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes chatme-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes chatme-ring-ripple {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes chatme-wave-pulse {
+  0%, 100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes chatme-float-gentle {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+.animate-chatme-slide-next {
+  animation: chatme-slide-next 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-slide-prev {
+  animation: chatme-slide-prev 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-fade-up {
+  animation: chatme-fade-up 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-sheet-up {
+  animation: chatme-sheet-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-screen-in {
+  animation: chatme-screen-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-bubble-pop {
+  animation: chatme-bubble-pop 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-chatme-ripple {
+  animation: chatme-ring-ripple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-chatme-wave {
+  animation: chatme-wave-pulse 1.15s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-chatme-float {
+  animation: chatme-float-gentle 3.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-chatme-slide-next,
+  .animate-chatme-slide-prev,
+  .animate-chatme-fade-up,
+  .animate-chatme-sheet-up,
+  .animate-chatme-screen-in,
+  .animate-chatme-bubble-pop,
+  .animate-chatme-ripple,
+  .animate-chatme-wave,
+  .animate-chatme-float {
+    animation: none !important;
+    transition: none !important;
+  }
+}

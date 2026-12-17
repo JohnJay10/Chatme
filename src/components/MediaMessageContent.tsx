@@ -20,6 +20,7 @@ interface MediaMessageContentProps {
   message: ChatMessage;
   isMine: boolean;
   attachmentStatus?: 'loading' | 'loaded' | 'error';
+  attachmentError?: string;
   onRequestHydrate?: (conversationId: string, attachmentId: string, forceRetry?: boolean) => void;
 }
 
@@ -27,9 +28,11 @@ export function MediaMessageContent({
   message,
   isMine,
   attachmentStatus,
+  attachmentError,
   onRequestHydrate,
 }: MediaMessageContentProps) {
   const safeUrl = validateSafeMediaUrl(message.mediaDataUrl);
+  const hasError = attachmentStatus === 'error' || Boolean(attachmentError);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   // Voice note playback state
@@ -40,10 +43,10 @@ export function MediaMessageContent({
   const [currentSec, setCurrentSec] = useState(0);
 
   useEffect(() => {
-    if (!safeUrl && message.attachmentId && onRequestHydrate && attachmentStatus !== 'error') {
+    if (!safeUrl && message.attachmentId && onRequestHydrate && !hasError) {
       onRequestHydrate(message.conversationId, message.attachmentId, false);
     }
-  }, [safeUrl, message.attachmentId, message.conversationId, onRequestHydrate, attachmentStatus]);
+  }, [safeUrl, message.attachmentId, message.conversationId, onRequestHydrate, hasError]);
 
   const toggleVoicePlay = () => {
     const el = audioRef.current;
@@ -80,17 +83,17 @@ export function MediaMessageContent({
               className="max-h-72 w-auto max-w-full object-contain bg-slate-100"
             />
           </button>
-        ) : attachmentStatus === 'error' ? (
+        ) : hasError ? (
           <button
             type="button"
             onClick={() =>
               message.attachmentId &&
               onRequestHydrate?.(message.conversationId, message.attachmentId, true)
             }
-            className="h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-2 px-3 text-xs text-slate-600 hover:bg-slate-200/70 cursor-pointer"
+            className="h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-2 px-3 text-center text-xs text-slate-600 hover:bg-slate-200/70 cursor-pointer"
           >
             <RefreshCw className="w-4 h-4 text-[#0E4DA4]" />
-            <span>Tap to load original photo</span>
+            <span>{attachmentError || 'Tap to load original photo'}</span>
           </button>
         ) : (
           <div className="h-36 w-52 max-w-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1.5 text-xs text-slate-500">
