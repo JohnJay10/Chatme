@@ -22,8 +22,8 @@ const STEPS = [
     cmd: 'npm run cap:android',
   },
   {
-    label: '4. Configure Firebase SHA-1 / Web Client ID for native Google Sign-In',
-    cmd: 'Add android/app/google-services.json from Firebase Console → Project Settings → Android App (package: com.chatme.biroblue)',
+    label: '4. Fix [28444] / Google Sign-In: register Android SHA-1 & google-services.json',
+    cmd: 'Firebase Console (biodata-504611) → Project Settings → Add Android app:\nPackage: com.chatme.biroblue\nAdd your APK SHA-1 fingerprint (keytool -printcert -jarfile app-debug.apk)\nDownload google-services.json → android/app/google-services.json (or GitHub secret GOOGLE_SERVICES_JSON)',
   },
 ];
 

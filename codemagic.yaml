@@ -21,15 +21,21 @@ workflows:
             npm install --legacy-peer-deps
           fi
           npm run cap:sync
-      - name: Write google-services.json from environment variable if provided
+      - name: Write google-services.json & debug.keystore from environment variables if provided
         script: |
           if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          fi
+          if [ -n "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 -d > android/app/debug.keystore
           fi
       - name: Build Debug APK
         script: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+      - name: Print APK SHA-1 / SHA-256 (for Firebase Android App Sign-In)
+        script: |
+          keytool -printcert -jarfile android/app/build/outputs/apk/debug/app-debug.apk | grep -E "SHA1:|SHA256:" || true
     artifacts:
       - android/app/build/outputs/apk/debug/app-debug.apk

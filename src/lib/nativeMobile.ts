@@ -79,7 +79,26 @@ export async function signInWithGoogleNativeOrWeb(
   googleProvider: AuthProvider,
 ): Promise<void> {
   if (isNativeMobileApp()) {
-    const result = await FirebaseAuthentication.signInWithGoogle();
+    let result;
+    try {
+      result = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: true,
+      });
+    } catch (credErr) {
+      const msg = (credErr instanceof Error ? credErr.message : String(credErr || '')).toLowerCase();
+      const wasCanceled =
+        msg.includes('canceled') ||
+        msg.includes('cancelled') ||
+        msg.includes('user_canceled');
+      if (wasCanceled) {
+        throw credErr;
+      }
+      // Android Credential Manager commonly throws "[16] Account reauth failed." on cached
+      // accounts or certain OEM devices; fall back to the classic Google Sign-In chooser.
+      result = await FirebaseAuthentication.signInWithGoogle({
+        useCredentialManager: false,
+      });
+    }
     const idToken = result.credential?.idToken;
     if (!idToken) {
       throw new Error('Google Sign-In did not return an ID token.');

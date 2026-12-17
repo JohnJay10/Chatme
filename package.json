@@ -15,7 +15,7 @@
     "lint": "tsc --noEmit",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:android": "npm run cap:sync && npx cap open android",
-    "apk:build": "npm run cap:sync && cd android && ./gradlew assembleDebug"
+    "apk:build": "npm run cap:sync && node -e \"require('child_process').execFileSync(process.platform === 'win32' ? 'gradlew.bat' : './gradlew', ['assembleDebug'], { cwd: 'android', stdio: 'inherit', shell: process.platform === 'win32' })\""
   },
   "dependencies": {
     "@capacitor-firebase/authentication": "^8.7.0",
