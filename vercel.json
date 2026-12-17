@@ -9,9 +9,33 @@
       "includeFiles": "firebase-applet-config.json"
     }
   },
+  "headers": [
+    {
+      "source": "/(sw\\.js|sw-notifications\\.js)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/manifest+json"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    }
+  ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|src/|manifest\\.webmanifest|sw\\.js|workbox-.*|pwa-.*|apple-touch-icon\\.png|icon\\.svg).*)",
+      "source": "/((?!api/|assets/|src/|manifest\\.webmanifest|sw\\.js|sw-notifications\\.js|workbox-.*|pwa-.*|apple-touch-icon\\.png|icon\\.svg).*)",
       "destination": "/index.html"
     }
   ]
