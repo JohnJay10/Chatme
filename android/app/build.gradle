@@ -1,8 +1,24 @@
+import groovy.json.JsonSlurper
+
 apply plugin: 'com.android.application'
+
+def servicesJSONFile = file('google-services.json')
+def hasGoogleServicesJson = servicesJSONFile.exists() && servicesJSONFile.text.trim().length() > 0
+def localDebugKeystore = file('debug.keystore')
 
 android {
     namespace = "com.chatme.biroblue"
     compileSdk = rootProject.ext.compileSdkVersion
+    signingConfigs {
+        debug {
+            if (localDebugKeystore.exists()) {
+                storeFile localDebugKeystore
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
     defaultConfig {
         applicationId "com.chatme.biroblue"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -15,8 +31,40 @@ android {
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+
+        // When google-services.json is absent, avoid @capacitor-firebase/authentication's
+        // placeholder "WILL_BE_OVERRIDDEN" by injecting the Web Client ID and Firebase config
+        // from firebase-applet-config.json.
+        if (!hasGoogleServicesJson) {
+            def webConfigFile = file('../../firebase-applet-config.json')
+            if (webConfigFile.exists()) {
+                def fbConfig = new JsonSlurper().parseText(webConfigFile.text)
+                if (fbConfig.oAuthClientId) {
+                    resValue "string", "default_web_client_id", fbConfig.oAuthClientId.toString()
+                }
+                if (fbConfig.projectId) {
+                    resValue "string", "project_id", fbConfig.projectId.toString()
+                }
+                if (fbConfig.messagingSenderId) {
+                    resValue "string", "gcm_defaultSenderId", fbConfig.messagingSenderId.toString()
+                }
+                if (fbConfig.apiKey) {
+                    resValue "string", "google_api_key", fbConfig.apiKey.toString()
+                    resValue "string", "google_crash_reporting_api_key", fbConfig.apiKey.toString()
+                }
+                if (fbConfig.storageBucket) {
+                    resValue "string", "google_storage_bucket", fbConfig.storageBucket.toString()
+                }
+                if (fbConfig.appId) {
+                    resValue "string", "google_app_id", fbConfig.appId.toString()
+                }
+            }
+        }
     }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
@@ -44,11 +92,8 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
-    }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+if (hasGoogleServicesJson) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.warn("android/app/google-services.json not found — using fallback default_web_client_id from firebase-applet-config.json. Register package com.chatme.biroblue + APK SHA-1 in Firebase Console for native Google Sign-In.")
 }
