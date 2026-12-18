@@ -1,0 +1,1386 @@
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Bell,
+  Building2,
+  Calendar,
+  CheckSquare,
+  Clock,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  FileText,
+  FolderOpen,
+  History,
+  Phone,
+  Plus,
+  Search,
+  Send,
+  Upload,
+  Video,
+} from 'lucide-react';
+import { formatBytes, formatDurationSec, formatTimeShort, type ContactItem } from '../lib/chatLogic';
+import {
+  buildGoogleCalendarUrl,
+  buildMeetingIcsContent,
+  searchSharedDocuments,
+  type ApprovalRequest,
+  type FollowUpReminder,
+  type GroupCallRecord,
+  type MeetingItem,
+  type RsvpStatus,
+  type ScheduledMessage,
+  type SharedDocument,
+  type TaskPriority,
+  type TaskStatus,
+  type Workspace,
+  type WorkspaceChannel,
+  type WorkspaceMember,
+  type WorkspaceTask,
+} from '../lib/enterpriseLogic';
+
+export type WorkHubSubTab = 'tasks' | 'approvals' | 'docs' | 'meetings' | 'reminders' | 'calls';
+
+interface WorkHubPanelProps {
+  activeSubTab: WorkHubSubTab;
+  onChangeSubTab: (tab: WorkHubSubTab) => void;
+  currentUid: string;
+  currentUserName: string;
+  workspace: Workspace | null;
+  channels: WorkspaceChannel[];
+  members: WorkspaceMember[];
+  contacts: ContactItem[];
+  tasks: WorkspaceTask[];
+  approvals: ApprovalRequest[];
+  documents: SharedDocument[];
+  meetings: MeetingItem[];
+  scheduledMessages: ScheduledMessage[];
+  reminders: FollowUpReminder[];
+  callHistory: GroupCallRecord[];
+  onCreateTask: (input: {
+    title: string;
+    description: string;
+    assigneeUid: string;
+    assigneeName?: string;
+    dueDate: string;
+    priority: TaskPriority;
+    channelId?: string;
+  }) => void;
+  onUpdateTaskStatus: (taskId: string, status: TaskStatus) => void;
+  onCreateApproval: (input: {
+    subject: string;
+    details: string;
+    approverUid: string;
+    approverName?: string;
+    fileName?: string;
+    channelId?: string;
+  }) => void;
+  onDecideApproval: (
+    approvalId: string,
+    decision: 'approved' | 'rejected' | 'commented',
+    comment: string,
+  ) => void;
+  onAddDocument: (input: {
+    title: string;
+    fileName: string;
+    channelId: string;
+    notes: string;
+    sizeBytes: number;
+    tags: string[];
+    dataUrl?: string;
+  }) => void;
+  onUploadDocumentVersion: (
+    docId: string,
+    notes: string,
+    sizeBytes: number,
+    dataUrl?: string,
+  ) => void;
+  onCreateMeeting: (input: {
+    title: string;
+    channelId: string;
+    agenda: string;
+    startIso: string;
+    endIso: string;
+  }) => void;
+  onRsvpMeeting: (meetingId: string, status: RsvpStatus) => void;
+  onPostMeetingNotesToChannel: (meetingId: string, notes: string, actionItems: string[]) => void;
+  onSendScheduledNow: (schedId: string) => void;
+  onCancelScheduled: (schedId: string) => void;
+  onCreateReminder: (conditionText: string, channelId: string) => void;
+  onTriggerReminderNow: (reminderId: string) => void;
+  onDismissReminder: (reminderId: string) => void;
+  onStartGroupCall: (channelId: string, callType: 'AUDIO' | 'VIDEO') => void;
+  onJumpToChannel: (channelId: string) => void;
+  onOpenTeams?: () => void;
+  onBack?: () => void;
+}
+
+const CUSTOM_PERSON_SENTINEL = '__custom_person__';
+
+export function WorkHubPanel({
+  activeSubTab,
+  onChangeSubTab,
+  currentUid,
+  currentUserName,
+  workspace,
+  channels,
+  members,
+  contacts,
+  tasks,
+  approvals,
+  documents,
+  meetings,
+  scheduledMessages,
+  reminders,
+  callHistory,
+  onCreateTask,
+  onUpdateTaskStatus,
+  onCreateApproval,
+  onDecideApproval,
+  onAddDocument,
+  onUploadDocumentVersion,
+  onCreateMeeting,
+  onRsvpMeeting,
+  onPostMeetingNotesToChannel,
+  onSendScheduledNow,
+  onCancelScheduled,
+  onCreateReminder,
+  onTriggerReminderNow,
+  onDismissReminder,
+  onStartGroupCall,
+  onJumpToChannel,
+  onOpenTeams,
+  onBack,
+}: WorkHubPanelProps) {
+  // Combine self + workspace members + saved ChatMe contacts for people pickers
+  const peopleOptions = useMemo(() => {
+    const map = new Map<string, { uid: string; label: string }>();
+    map.set(currentUid, { uid: currentUid, label: `${currentUserName} (Me)` });
+    for (const m of members) {
+      if (!map.has(m.uid)) map.set(m.uid, { uid: m.uid, label: m.displayName });
+    }
+    for (const c of contacts) {
+      if (!map.has(c.contactUid)) map.set(c.contactUid, { uid: c.contactUid, label: c.displayName });
+    }
+    return Array.from(map.values());
+  }, [currentUid, currentUserName, members, contacts]);
+
+  // Task form state
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskDesc, setTaskDesc] = useState('');
+  const [taskAssignee, setTaskAssignee] = useState(currentUid);
+  const [customTaskAssigneeName, setCustomTaskAssigneeName] = useState('');
+  const [taskDue, setTaskDue] = useState(new Date(Date.now() + 86400_000).toISOString().slice(0, 10));
+  const [taskPriority, setTaskPriority] = useState<TaskPriority>('medium');
+  const [taskChannelId, setTaskChannelId] = useState(channels[0]?.id || '');
+
+  // Approval form & comment state
+  const [apprSubject, setApprSubject] = useState('');
+  const [apprDetails, setApprDetails] = useState('');
+  const [apprFile, setApprFile] = useState('');
+  const [apprApprover, setApprApprover] = useState(currentUid);
+  const [customApproverName, setCustomApproverName] = useState('');
+  const [apprChannelId, setApprChannelId] = useState(channels[0]?.id || '');
+  const [apprCommentById, setApprCommentById] = useState<Record<string, string>>({});
+  const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
+
+  // Documents search & upload state
+  const [docSearch, setDocSearch] = useState('');
+  const [docChannelFilter, setDocChannelFilter] = useState<string | 'ALL'>('ALL');
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [newDocFile, setNewDocFile] = useState('');
+  const [newDocNotes, setNewDocNotes] = useState('');
+  const [newDocSize, setNewDocSize] = useState(0);
+  const [newDocChannel, setNewDocChannel] = useState(channels[0]?.id || 'general');
+  const [newDocTags, setNewDocTags] = useState('');
+  const [revisionNotesById, setRevisionNotesById] = useState<Record<string, string>>({});
+  const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
+
+  // Meetings state
+  const [meetTitle, setMeetTitle] = useState('');
+  const [meetAgenda, setMeetAgenda] = useState('');
+  const [meetChannel, setMeetChannel] = useState(channels[0]?.id || 'general');
+  const [meetStart, setMeetStart] = useState('');
+  const [meetingNotesDraft, setMeetingNotesDraft] = useState<Record<string, string>>({});
+  const [meetingActionsDraft, setMeetingActionsDraft] = useState<Record<string, string>>({});
+
+  // Reminders & Group Call state
+  const [reminderCondition, setReminderCondition] = useState('');
+  const [reminderChannel, setReminderChannel] = useState(channels[0]?.id || 'general');
+  const [callChannelId, setCallChannelId] = useState(channels[0]?.id || '');
+
+  // Keep default channel selectors valid when channels are created or workspace switches
+  useEffect(() => {
+    const firstId = channels[0]?.id || '';
+    const hasId = (id: string) => Boolean(id) && channels.some((c) => c.id === id);
+    if (taskChannelId && !hasId(taskChannelId)) setTaskChannelId(firstId);
+    if (apprChannelId && !hasId(apprChannelId)) setApprChannelId(firstId);
+    if (!hasId(newDocChannel)) setNewDocChannel(firstId || 'general');
+    if (!hasId(meetChannel)) setMeetChannel(firstId || 'general');
+    if (!hasId(reminderChannel)) setReminderChannel(firstId || 'general');
+    if (!hasId(callChannelId)) setCallChannelId(firstId);
+  }, [channels, taskChannelId, apprChannelId, newDocChannel, meetChannel, reminderChannel, callChannelId]);
+
+  const filteredDocs = useMemo(
+    () => searchSharedDocuments(documents, docChannelFilter, docSearch),
+    [documents, docChannelFilter, docSearch],
+  );
+
+  const channelNameById = useMemo(
+    () => new Map(channels.map((c) => [c.id, `#${c.name}`])),
+    [channels],
+  );
+
+  const handleTaskSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!taskTitle.trim()) return;
+    const isCustom = taskAssignee === CUSTOM_PERSON_SENTINEL;
+    const customName = customTaskAssigneeName.trim();
+    if (isCustom && !customName) return;
+
+    const uid = isCustom
+      ? `person_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      : taskAssignee;
+    const matched = peopleOptions.find((p) => p.uid === uid);
+
+    onCreateTask({
+      title: taskTitle.trim(),
+      description: taskDesc.trim(),
+      assigneeUid: uid,
+      assigneeName: isCustom ? customName : matched?.label.replace(/\s+\(Me\)$/, ''),
+      dueDate: taskDue,
+      priority: taskPriority,
+      channelId: taskChannelId || undefined,
+    });
+    setTaskTitle('');
+    setTaskDesc('');
+    if (isCustom) {
+      setCustomTaskAssigneeName('');
+      setTaskAssignee(currentUid);
+    }
+  };
+
+  const handleApprovalSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!apprSubject.trim()) return;
+    const isCustom = apprApprover === CUSTOM_PERSON_SENTINEL;
+    const customName = customApproverName.trim();
+    if (isCustom && !customName) return;
+
+    const uid = isCustom
+      ? `person_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      : apprApprover;
+    const matched = peopleOptions.find((p) => p.uid === uid);
+
+    onCreateApproval({
+      subject: apprSubject.trim(),
+      details: apprDetails.trim(),
+      approverUid: uid,
+      approverName: isCustom ? customName : matched?.label.replace(/\s+\(Me\)$/, ''),
+      fileName: apprFile.trim() || undefined,
+      channelId: apprChannelId || undefined,
+    });
+    setApprSubject('');
+    setApprDetails('');
+    setApprFile('');
+    if (isCustom) {
+      setCustomApproverName('');
+      setApprApprover(currentUid);
+    }
+  };
+
+  const handlePickNewDocFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setNewDocFile(file.name);
+    setNewDocSize(file.size || 0);
+    if (!newDocTitle.trim()) {
+      setNewDocTitle(file.name.replace(/\.[^.]+$/, ''));
+    }
+  };
+
+  const handleDocSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newDocTitle.trim()) return;
+    onAddDocument({
+      title: newDocTitle.trim(),
+      fileName: newDocFile.trim() || `${newDocTitle.trim().toLowerCase().replace(/\s+/g, '-')}.pdf`,
+      channelId: newDocChannel || channels[0]?.id || 'general',
+      notes: newDocNotes.trim() || 'Initial upload',
+      sizeBytes: newDocSize > 0 ? newDocSize : 12_800,
+      tags: newDocTags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    });
+    setNewDocTitle('');
+    setNewDocFile('');
+    setNewDocNotes('');
+    setNewDocSize(0);
+    setNewDocTags('');
+  };
+
+  const handleVersionFilePick = async (docId: string, e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const notes = revisionNotesById[docId] || `Updated ${file.name}`;
+    onUploadDocumentVersion(docId, notes, file.size || 64_000);
+    setRevisionNotesById((prev) => ({ ...prev, [docId]: '' }));
+  };
+
+  const handleMeetingSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!meetTitle.trim()) return;
+    const startMs = meetStart ? Date.parse(meetStart) : Date.now() + 3600_000;
+    const startIso = new Date(Number.isNaN(startMs) ? Date.now() + 3600_000 : startMs).toISOString();
+    const endIso = new Date(Date.parse(startIso) + 3600_000).toISOString();
+    onCreateMeeting({
+      title: meetTitle.trim(),
+      channelId: meetChannel || channels[0]?.id || 'general',
+      agenda: meetAgenda.trim() || 'Team sync and action items',
+      startIso,
+      endIso,
+    });
+    setMeetTitle('');
+    setMeetAgenda('');
+    setMeetStart('');
+  };
+
+  const downloadMeetingIcs = (m: MeetingItem) => {
+    const content = buildMeetingIcsContent(m);
+    const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${m.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const subTabs: Array<{ id: WorkHubSubTab; label: string; count?: number }> = [
+    { id: 'tasks', label: 'Tasks', count: tasks.filter((t) => t.status !== 'done').length },
+    { id: 'approvals', label: 'Approvals', count: approvals.filter((a) => a.status === 'pending').length },
+    { id: 'docs', label: 'Docs Library', count: documents.length },
+    { id: 'meetings', label: 'Meetings', count: meetings.length },
+    {
+      id: 'reminders',
+      label: 'Scheduled & Reminders',
+      count:
+        scheduledMessages.filter((s) => s.status === 'scheduled').length +
+        reminders.filter((r) => r.status === 'pending').length,
+    },
+    { id: 'calls', label: 'Calls & History', count: callHistory.length },
+  ];
+
+  return (
+    <main className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 overflow-hidden animate-chatme-screen-in">
+      {/* Header */}
+      <header className="px-4 sm:px-6 py-3.5 bg-white border-b border-slate-200 shrink-0 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label="Back to navigation"
+                className="md:hidden min-w-[44px] min-h-[44px] -ml-2 rounded-xl flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                Work Hub {workspace ? `· ${workspace.name}` : ''}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Create and manage your own tasks, approvals, shared documents, meetings, reminders, and call logs
+              </p>
+            </div>
+          </div>
+
+          {!workspace && onOpenTeams && (
+            <button
+              type="button"
+              onClick={onOpenTeams}
+              className="min-h-[36px] px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Create Team Workspace
+            </button>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Work Hub sections"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+        >
+          {subTabs.map((t) => {
+            const active = activeSubTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onChangeSubTab(t.id)}
+                className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#0E4DA4] text-white'
+                    : 'bg-[#F5F8FC] text-slate-700 hover:bg-[#EBF2FC] hover:text-[#0E4DA4]'
+                }`}
+              >
+                <span>{t.label}</span>
+                {typeof t.count === 'number' && (
+                  <span
+                    className={`tabular-nums text-[11px] ${
+                      active ? 'text-white/90' : 'text-slate-500'
+                    }`}
+                  >
+                    {t.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 pb-20 md:pb-8">
+        {/* TASKS */}
+        {activeSubTab === 'tasks' && (
+          <div className="max-w-3xl space-y-5">
+            <form onSubmit={handleTaskSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <CheckSquare className="w-4 h-4 text-[#0E4DA4]" />
+                Create Task
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  placeholder="Task title"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={taskDesc}
+                  onChange={(e) => setTaskDesc(e.target.value)}
+                  placeholder="Details or context"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <select
+                  aria-label="Task assignee"
+                  value={taskAssignee}
+                  onChange={(e) => setTaskAssignee(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  {peopleOptions.map((p) => (
+                    <option key={p.uid} value={p.uid}>
+                      Assignee: {p.label}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_PERSON_SENTINEL}>+ Enter custom person...</option>
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="date"
+                    aria-label="Task due date"
+                    value={taskDue}
+                    onChange={(e) => setTaskDue(e.target.value)}
+                    className="h-10 px-2.5 rounded-xl border border-slate-200 text-xs text-slate-900"
+                  />
+                  <select
+                    aria-label="Task priority"
+                    value={taskPriority}
+                    onChange={(e) => setTaskPriority(e.target.value as TaskPriority)}
+                    className="h-10 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                  >
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                </div>
+              </div>
+              {taskAssignee === CUSTOM_PERSON_SENTINEL && (
+                <input
+                  type="text"
+                  required
+                  aria-label="Custom assignee name"
+                  value={customTaskAssigneeName}
+                  onChange={(e) => setCustomTaskAssigneeName(e.target.value)}
+                  placeholder="Enter assignee name"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              )}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <select
+                  aria-label="Post task to channel"
+                  value={taskChannelId}
+                  onChange={(e) => setTaskChannelId(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  <option value="">Personal task (no channel)</option>
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Channel: #{c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Task
+                </button>
+              </div>
+            </form>
+
+            {tasks.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-dashed border-slate-200 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-800">No tasks yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Create your first task above, assign it to someone, or turn any chat message into a task.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {tasks.map((task) => (
+                  <div key={task.id} className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-sm font-bold text-slate-900">{task.title}</p>
+                      {task.description && (
+                        <p className="text-xs text-slate-600">{task.description}</p>
+                      )}
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {task.assigneeName} · Due {task.dueDate} · Priority:{' '}
+                        <span className="capitalize font-semibold text-slate-700">{task.priority}</span>
+                        {task.channelId && ` · ${channelNameById.get(task.channelId) || '#channel'}`}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {(['todo', 'in_progress', 'done'] as const).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => onUpdateTaskStatus(task.id, st)}
+                          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            task.status === st
+                              ? 'bg-[#0E4DA4] text-white'
+                              : 'bg-[#F5F8FC] text-slate-600 hover:bg-[#EBF2FC]'
+                          }`}
+                        >
+                          {st === 'todo' ? 'To Do' : st === 'in_progress' ? 'In Progress' : 'Done'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* APPROVALS */}
+        {activeSubTab === 'approvals' && (
+          <div className="max-w-3xl space-y-5">
+            <form onSubmit={handleApprovalSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <FileCheck2 className="w-4 h-4 text-[#0E4DA4]" />
+                Request Sign-Off with Audit Trail
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={apprSubject}
+                  onChange={(e) => setApprSubject(e.target.value)}
+                  placeholder="Approval subject"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={apprFile}
+                  onChange={(e) => setApprFile(e.target.value)}
+                  placeholder="Optional attached file name"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              </div>
+              <textarea
+                rows={2}
+                value={apprDetails}
+                onChange={(e) => setApprDetails(e.target.value)}
+                placeholder="What needs sign-off?"
+                className="w-full p-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  aria-label="Approver"
+                  value={apprApprover}
+                  onChange={(e) => setApprApprover(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  {peopleOptions.map((p) => (
+                    <option key={p.uid} value={p.uid}>
+                      Approver: {p.label}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_PERSON_SENTINEL}>+ Enter custom approver...</option>
+                </select>
+                <select
+                  aria-label="Approval channel"
+                  value={apprChannelId}
+                  onChange={(e) => setApprChannelId(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  <option value="">No channel (Direct)</option>
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      Channel: #{c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {apprApprover === CUSTOM_PERSON_SENTINEL && (
+                <input
+                  type="text"
+                  required
+                  aria-label="Custom approver name"
+                  value={customApproverName}
+                  onChange={(e) => setCustomApproverName(e.target.value)}
+                  placeholder="Enter approver name"
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                >
+                  Submit Request
+                </button>
+              </div>
+            </form>
+
+            {approvals.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-dashed border-slate-200 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-800">No approval requests yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Submit an approval request above to track sign-off decisions and audit logs.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {approvals.map((appr) => {
+                  const commentVal = apprCommentById[appr.id] || '';
+                  const showAudit = expandedAuditId === appr.id;
+                  return (
+                    <div key={appr.id} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-bold text-slate-900">{appr.subject}</h4>
+                          {appr.details && (
+                            <p className="text-xs text-slate-600 mt-0.5">{appr.details}</p>
+                          )}
+                          <p className="text-xs text-slate-500 mt-1">
+                            Requested by {appr.requesterName} · Approver: {appr.approverName} ·{' '}
+                            <span
+                              className={`font-bold capitalize ${
+                                appr.status === 'approved'
+                                  ? 'text-emerald-700'
+                                  : appr.status === 'rejected'
+                                    ? 'text-red-700'
+                                    : 'text-[#0E4DA4]'
+                              }`}
+                            >
+                              {appr.status}
+                            </span>
+                            {appr.fileName && ` · File: ${appr.fileName}`}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedAuditId((cur) => (cur === appr.id ? null : appr.id))}
+                          className="text-xs font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer tabular-nums"
+                        >
+                          Audit Trail ({appr.auditTrail.length})
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input
+                          type="text"
+                          aria-label={`Comment on ${appr.subject}`}
+                          value={commentVal}
+                          onChange={(e) =>
+                            setApprCommentById((prev) => ({ ...prev, [appr.id]: e.target.value }))
+                          }
+                          placeholder="Add sign-off comment..."
+                          className="flex-1 h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDecideApproval(appr.id, 'approved', commentVal);
+                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDecideApproval(appr.id, 'rejected', commentVal);
+                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!commentVal.trim()}
+                            onClick={() => {
+                              onDecideApproval(appr.id, 'commented', commentVal);
+                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                          >
+                            Comment
+                          </button>
+                        </div>
+                      </div>
+
+                      {showAudit && (
+                        <div className="rounded-xl bg-[#F5F8FC] border border-slate-200 p-3 space-y-1.5">
+                          {appr.auditTrail.map((entry) => (
+                            <p key={entry.id} className="text-xs text-slate-700">
+                              <span className="font-semibold text-slate-900">{entry.actorName}</span>{' '}
+                              <span className="capitalize">{entry.action}</span> ·{' '}
+                              <span className="tabular-nums text-slate-500">
+                                {formatTimeShort(entry.timestamp)}
+                              </span>
+                              {entry.comment && ` — "${entry.comment}"`}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SHARED DOCUMENT LIBRARY */}
+        {activeSubTab === 'docs' && (
+          <div className="max-w-3xl space-y-5">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <label className="relative flex-1">
+                <span className="sr-only">Search shared documents</span>
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={docSearch}
+                  onChange={(e) => setDocSearch(e.target.value)}
+                  placeholder="Search files, titles, tags, or version notes..."
+                  className="w-full h-10 pl-9 pr-3 rounded-xl bg-white border border-slate-200 text-sm text-slate-900"
+                />
+              </label>
+              <select
+                aria-label="Filter documents by channel"
+                value={docChannelFilter}
+                onChange={(e) => setDocChannelFilter(e.target.value)}
+                className="h-10 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
+              >
+                <option value="ALL">All Channels</option>
+                <option value="general">General Library</option>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    #{c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <form onSubmit={handleDocSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <FolderOpen className="w-4 h-4 text-[#0E4DA4]" />
+                  Add Shared Document
+                </h3>
+                <label className="min-h-[32px] px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  Pick File
+                  <input type="file" className="hidden" onChange={handlePickNewDocFile} />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={newDocTitle}
+                  onChange={(e) => setNewDocTitle(e.target.value)}
+                  placeholder="Document title"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={newDocFile}
+                  onChange={(e) => setNewDocFile(e.target.value)}
+                  placeholder="Filename (e.g., Proposal.pdf)"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={newDocNotes}
+                  onChange={(e) => setNewDocNotes(e.target.value)}
+                  placeholder="Version 1 notes"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={newDocTags}
+                  onChange={(e) => setNewDocTags(e.target.value)}
+                  placeholder="Tags (comma-separated)"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <select
+                  aria-label="Document channel"
+                  value={newDocChannel}
+                  onChange={(e) => setNewDocChannel(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  {channels.length === 0 && <option value="general">General Library</option>}
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                >
+                  Save to Library
+                </button>
+              </div>
+            </form>
+
+            {filteredDocs.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-dashed border-slate-200 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-800">
+                  {documents.length === 0 ? 'No shared documents yet' : 'No documents match your filter'}
+                </p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Add a document above to track file versions across channels.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredDocs.map((d) => {
+                  const latest = d.versions[0];
+                  const isExpanded = expandedDocId === d.id;
+                  return (
+                    <div key={d.id} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-slate-900">{d.title}</p>
+                            <p className="text-xs text-slate-500 tabular-nums">
+                              {d.fileName} · v{d.currentVersion} · {formatBytes(latest?.sizeBytes)} ·{' '}
+                              {channelNameById.get(d.channelId) || '#general'}
+                              {d.tags.length > 0 && ` · ${d.tags.join(', ')}`}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDocId((cur) => (cur === d.id ? null : d.id))}
+                          className="text-xs font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer tabular-nums"
+                        >
+                          <History className="w-3.5 h-3.5 inline mr-1" />
+                          {d.versions.length} versions
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <input
+                          type="text"
+                          aria-label={`Revision notes for ${d.title}`}
+                          value={revisionNotesById[d.id] || ''}
+                          onChange={(e) =>
+                            setRevisionNotesById((prev) => ({ ...prev, [d.id]: e.target.value }))
+                          }
+                          placeholder="Revision notes for next version..."
+                          className="flex-1 min-w-[180px] h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                        />
+                        <label className="min-h-[36px] px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer">
+                          <Upload className="w-3.5 h-3.5" />
+                          Upload v{d.currentVersion + 1} File
+                          <input
+                            type="file"
+                            className="hidden"
+                            onChange={(e) => void handleVersionFilePick(d.id, e)}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUploadDocumentVersion(
+                              d.id,
+                              revisionNotesById[d.id] || `Published v${d.currentVersion + 1}`,
+                              (latest?.sizeBytes || 120_000) + 12_400,
+                            );
+                            setRevisionNotesById((prev) => ({ ...prev, [d.id]: '' }));
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                        >
+                          Bump v{d.currentVersion + 1}
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="rounded-xl bg-[#F5F8FC] border border-slate-200 p-3 space-y-1.5">
+                          {d.versions.map((ver) => (
+                            <p key={ver.version} className="text-xs text-slate-700 tabular-nums">
+                              <span className="font-bold text-slate-900">v{ver.version}</span> ·{' '}
+                              {ver.uploadedByName} · {formatBytes(ver.sizeBytes)} · {ver.notes}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MEETINGS */}
+        {activeSubTab === 'meetings' && (
+          <div className="max-w-3xl space-y-5">
+            <form onSubmit={handleMeetingSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-[#0E4DA4]" />
+                Schedule Meeting with Calendar Sync &amp; RSVPs
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={meetTitle}
+                  onChange={(e) => setMeetTitle(e.target.value)}
+                  placeholder="Meeting title"
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <input
+                  type="datetime-local"
+                  aria-label="Meeting start date and time"
+                  value={meetStart}
+                  onChange={(e) => setMeetStart(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                />
+              </div>
+              <input
+                type="text"
+                value={meetAgenda}
+                onChange={(e) => setMeetAgenda(e.target.value)}
+                placeholder="Agenda items"
+                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <select
+                  aria-label="Meeting channel"
+                  value={meetChannel}
+                  onChange={(e) => setMeetChannel(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  {channels.length === 0 && <option value="general">Personal / General</option>}
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                >
+                  Schedule Meeting
+                </button>
+              </div>
+            </form>
+
+            {meetings.length === 0 ? (
+              <div className="rounded-2xl bg-white border border-dashed border-slate-200 p-8 text-center">
+                <p className="text-sm font-semibold text-slate-800">No meetings scheduled yet</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Schedule a meeting above to collect RSVPs, export .ics / Google Calendar events, and capture action items.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {meetings.map((m) => {
+                  const myRsvp = m.rsvps[currentUid] || 'maybe';
+                  const goingCount = Object.values(m.rsvps).filter((v) => v === 'going').length;
+                  const notesVal = meetingNotesDraft[m.id] ?? m.notes;
+                  const actionsVal = meetingActionsDraft[m.id] ?? m.actionItems.join('; ');
+                  const hasChannel = channels.some((c) => c.id === m.channelId);
+
+                  return (
+                    <div key={m.id} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div>
+                          <h4 className="text-sm font-bold text-slate-900">{m.title}</h4>
+                          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                            {new Date(m.startIso).toLocaleString()} ·{' '}
+                            {channelNameById.get(m.channelId) || '#general'} · {goingCount} going
+                          </p>
+                          <p className="text-xs text-slate-600 mt-1">{m.agenda}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => downloadMeetingIcs(m)}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 text-xs font-semibold hover:bg-[#EBF2FC] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                            .ics
+                          </button>
+                          <a
+                            href={buildGoogleCalendarUrl(m)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#EBF2FC] inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Google Calendar
+                          </a>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-slate-500 mr-1">Your RSVP:</span>
+                        {(['going', 'maybe', 'declined'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => onRsvpMeeting(m.id, st)}
+                            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold capitalize cursor-pointer ${
+                              myRsvp === st
+                                ? 'bg-[#0E4DA4] text-white'
+                                : 'bg-[#F5F8FC] text-slate-700 hover:bg-[#EBF2FC]'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 space-y-2">
+                        <input
+                          type="text"
+                          aria-label={`Meeting notes for ${m.title}`}
+                          value={notesVal}
+                          onChange={(e) =>
+                            setMeetingNotesDraft((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          placeholder="Meeting notes..."
+                          className="w-full h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900"
+                        />
+                        <input
+                          type="text"
+                          aria-label={`Action items for ${m.title}`}
+                          value={actionsVal}
+                          onChange={(e) =>
+                            setMeetingActionsDraft((prev) => ({ ...prev, [m.id]: e.target.value }))
+                          }
+                          placeholder="Action items (semicolon-separated)..."
+                          className="w-full h-9 px-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-900"
+                        />
+                        {hasChannel && (
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPostMeetingNotesToChannel(
+                                  m.id,
+                                  notesVal,
+                                  actionsVal
+                                    .split(';')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean),
+                                )
+                              }
+                              className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              {m.postedSummaryToChannel ? 'Update Notes in Channel' : 'Post Notes & Action Items to Channel'}
+                            </button>
+                            {m.postedSummaryToChannel && (
+                              <button
+                                type="button"
+                                onClick={() => onJumpToChannel(m.channelId)}
+                                className="text-xs font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
+                              >
+                                View in {channelNameById.get(m.channelId) || 'channel'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* SCHEDULED & FOLLOW-UP REMINDERS */}
+        {activeSubTab === 'reminders' && (
+          <div className="max-w-3xl space-y-5">
+            <section aria-label="Follow-up reminders" className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Bell className="w-4 h-4 text-[#0E4DA4]" />
+                Follow-Up Reminders ({reminders.length})
+              </h3>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!reminderCondition.trim()) return;
+                  onCreateReminder(reminderCondition.trim(), reminderChannel || 'general');
+                  setReminderCondition('');
+                }}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <input
+                  type="text"
+                  required
+                  value={reminderCondition}
+                  onChange={(e) => setReminderCondition(e.target.value)}
+                  placeholder="e.g., Remind me if no reply in 24 hours"
+                  className="w-full sm:flex-1 h-10 px-3 rounded-xl border border-slate-200 text-sm text-slate-900"
+                />
+                <select
+                  aria-label="Reminder channel"
+                  value={reminderChannel}
+                  onChange={(e) => setReminderChannel(e.target.value)}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                >
+                  {channels.length === 0 && <option value="general">General</option>}
+                  {channels.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      #{c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                >
+                  Add Reminder
+                </button>
+              </form>
+
+              {reminders.length === 0 ? (
+                <p className="text-xs text-slate-500 pt-1">No follow-up reminders yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {reminders.map((rem) => (
+                    <div key={rem.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900">{rem.conditionText}</p>
+                        <p className="text-xs text-slate-500 truncate">
+                          {rem.targetLabel} · {rem.messageSnippet} ·{' '}
+                          <span className="capitalize font-semibold">{rem.status}</span>
+                        </p>
+                      </div>
+                      {rem.status === 'pending' && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onTriggerReminderNow(rem.id)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold cursor-pointer"
+                          >
+                            Trigger Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDismissReminder(rem.id)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section aria-label="Scheduled messages" className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-[#0E4DA4]" />
+                Scheduled Messages Queue ({scheduledMessages.length})
+              </h3>
+              {scheduledMessages.length === 0 ? (
+                <p className="text-xs text-slate-500">No scheduled messages queued.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {scheduledMessages.map((sched) => (
+                    <div key={sched.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900">{sched.body}</p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {sched.targetName} · {new Date(sched.sendAtIso).toLocaleString()} ·{' '}
+                          <span className="capitalize font-semibold">{sched.status}</span>
+                        </p>
+                      </div>
+                      {sched.status === 'scheduled' && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onSendScheduledNow(sched.id)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Send Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onCancelScheduled(sched.id)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* VOICE, VIDEO & GROUP CALL HISTORY */}
+        {activeSubTab === 'calls' && (
+          <div className="max-w-3xl space-y-5">
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-bold text-slate-800">Start Group Voice or Video Call</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {channels.length > 0
+                    ? 'Launch a multi-participant room for any workspace channel'
+                    : 'Create a channel in Teams first to start a group call, or call someone 1-to-1 from Chats.'}
+                </p>
+              </div>
+              {channels.length > 0 ? (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    aria-label="Channel for group call"
+                    value={callChannelId}
+                    onChange={(e) => setCallChannelId(e.target.value)}
+                    className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                  >
+                    {channels.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        #{c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onStartGroupCall(callChannelId, 'AUDIO')}
+                    className="h-10 px-3.5 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    Voice Call
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStartGroupCall(callChannelId, 'VIDEO')}
+                    className="h-10 px-3.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Video className="w-3.5 h-3.5" />
+                    Video Call
+                  </button>
+                </div>
+              ) : (
+                onOpenTeams && (
+                  <button
+                    type="button"
+                    onClick={onOpenTeams}
+                    className="h-10 px-3.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer shrink-0"
+                  >
+                    Go to Teams
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h3 className="text-xs font-bold text-slate-800">Call History ({callHistory.length})</h3>
+              {callHistory.length === 0 ? (
+                <p className="text-xs text-slate-500">No calls recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {callHistory.map((call) => (
+                    <div key={call.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] flex items-center justify-center shrink-0">
+                          {call.callType === 'VIDEO' ? (
+                            <Video className="w-4 h-4" />
+                          ) : (
+                            <Phone className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 truncate">{call.title}</p>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {call.scopeType === 'channel' ? 'Group' : '1-to-1'} · {call.participantUids.length} participants ·{' '}
+                            {new Date(call.startedAt).toLocaleString()}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="text-xs font-semibold text-slate-800 tabular-nums">
+                          {formatDurationSec(call.durationSec)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 capitalize">
+                          {call.status.toLowerCase()}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </main>
+  );
+}

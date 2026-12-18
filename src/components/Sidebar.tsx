@@ -1,11 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import {
   Bell,
+  Briefcase,
+  Building2,
   Check,
   Clock,
+  Lock,
   LogOut,
   MessageSquare,
+  Moon,
   Search,
+  ShieldCheck,
   Smartphone,
   User,
   UserCheck,
@@ -13,6 +18,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Webhook,
   Wifi,
   WifiOff,
   X,
@@ -20,6 +26,7 @@ import {
 import { ChatMeLogo } from './ChatMeLogo';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAInstallButton';
+import { WorkspacesPanel } from './WorkspacesPanel';
 import {
   formatMessagePreview,
   formatPresenceText,
@@ -33,8 +40,17 @@ import {
   type DirectoryUser,
   type UserProfile,
 } from '../lib/chatLogic';
+import type {
+  ChannelKind,
+  FocusModeSettings,
+  Workspace,
+  WorkspaceChannel,
+  WorkspaceInvite,
+  WorkspaceMember,
+  WorkspaceRole,
+} from '../lib/enterpriseLogic';
 
-export type SidebarTab = 'chats' | 'contacts' | 'profile';
+export type SidebarTab = 'chats' | 'workspaces' | 'workhub' | 'contacts' | 'profile';
 
 interface SidebarProps {
   user: UserProfile;
@@ -42,11 +58,14 @@ interface SidebarProps {
   activeTab: SidebarTab;
   onChangeTab: (tab: SidebarTab) => void;
   conversations: ConversationSummary[];
+  hiddenConversationIds: string[];
+  hiddenVaultUnlocked: boolean;
   messagesByConv: Record<string, ChatMessage[]>;
   contacts: ContactItem[];
   directoryUsers: DirectoryUser[];
   contactRequests: ContactRequestItem[];
   activeConversationId: string | null;
+  activeChannelId: string | null;
   totalUnreadMessages: number;
   totalReceivedMessages: number;
   soundEnabled: boolean;
@@ -69,6 +88,45 @@ interface SidebarProps {
   onOpenMobileModal: () => void;
   onSignOut: () => void;
   isDemoMode: boolean;
+  // Enterprise props
+  workspace: Workspace | null;
+  workspaces: Workspace[];
+  channels: WorkspaceChannel[];
+  members: WorkspaceMember[];
+  invites: WorkspaceInvite[];
+  focusMode: FocusModeSettings;
+  hasPinConfigured: boolean;
+  openWorkItemsCount: number;
+  onSelectWorkspace: (workspaceId: string) => void;
+  onSelectChannel: (channelId: string) => void;
+  onCreateWorkspace: (name: string, description: string, departmentName: string, teamName: string) => void;
+  onCreateChannel: (
+    name: string,
+    topic: string,
+    kind: ChannelKind,
+    departmentId?: string,
+    teamId?: string,
+  ) => void;
+  onCreateDepartment: (name: string, leadUid?: string) => void;
+  onCreateTeam: (departmentId: string, name: string, memberUids: string[]) => void;
+  onToggleTeamMember: (teamId: string, memberUid: string) => void;
+  onAddMember: (input: {
+    uid?: string;
+    displayName: string;
+    email?: string;
+    phone?: string;
+    role: WorkspaceRole;
+    departmentId?: string;
+    teamId?: string;
+    guestDays?: number;
+  }) => void;
+  onRemoveMember: (memberUid: string) => void;
+  onSendInvite: (channel: 'link' | 'email' | 'phone', target: string, role: WorkspaceRole, guestDays: number) => WorkspaceInvite;
+  onOpenFocusMode: () => void;
+  onOpenSecurityModal: () => void;
+  onOpenAdminConsole: () => void;
+  onOpenIntegrations: () => void;
+  onLockNow: () => void;
 }
 
 export function Sidebar({
@@ -77,11 +135,14 @@ export function Sidebar({
   activeTab,
   onChangeTab,
   conversations,
+  hiddenConversationIds,
+  hiddenVaultUnlocked,
   messagesByConv,
   contacts,
   directoryUsers,
   contactRequests,
   activeConversationId,
+  activeChannelId,
   totalUnreadMessages,
   totalReceivedMessages,
   soundEnabled,
@@ -101,6 +162,29 @@ export function Sidebar({
   onOpenMobileModal,
   onSignOut,
   isDemoMode,
+  workspace,
+  workspaces,
+  channels,
+  members,
+  invites,
+  focusMode,
+  hasPinConfigured,
+  openWorkItemsCount,
+  onSelectWorkspace,
+  onSelectChannel,
+  onCreateWorkspace,
+  onCreateChannel,
+  onCreateDepartment,
+  onCreateTeam,
+  onToggleTeamMember,
+  onAddMember,
+  onRemoveMember,
+  onSendInvite,
+  onOpenFocusMode,
+  onOpenSecurityModal,
+  onOpenAdminConsole,
+  onOpenIntegrations,
+  onLockNow,
 }: SidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [syncEmail, setSyncEmail] = useState('');
@@ -123,7 +207,11 @@ export function Sidebar({
     (r) => r.status === 'PENDING' && r.toUid === user.uid,
   );
 
-  const filteredConversations = conversations.filter(
+  const visibleConversations = conversations.filter(
+    (c) => hiddenVaultUnlocked || !hiddenConversationIds.includes(c.id),
+  );
+
+  const filteredConversations = visibleConversations.filter(
     (c) =>
       !q ||
       c.peerName.toLowerCase().includes(q) ||
@@ -205,8 +293,8 @@ export function Sidebar({
   return (
     <aside
       className={`${
-        activeConversationId ? 'hidden md:flex' : 'flex'
-      } w-full md:w-[360px] lg:w-[390px] h-full flex-col bg-white border-r border-slate-200 shrink-0`}
+        activeConversationId || activeChannelId || activeTab === 'workhub' ? 'hidden md:flex' : 'flex'
+      } w-full md:w-[376px] lg:w-[408px] h-full flex-col bg-white border-r border-slate-200 shrink-0`}
     >
       {/* Top Bar */}
       <div className="px-3 sm:px-4 py-2.5 sm:py-3 safe-pt border-b border-slate-200 flex items-center justify-between gap-1.5">
@@ -322,7 +410,7 @@ export function Sidebar({
       )}
 
       {/* Search */}
-      {activeTab !== 'profile' && (
+      {(activeTab === 'chats' || activeTab === 'contacts') && (
         <div className="px-4 pt-3 pb-2">
           <label className="relative block">
             <span className="sr-only">Search chats, messages, or registered users</span>
@@ -343,69 +431,170 @@ export function Sidebar({
       )}
 
       {/* Desktop Segmented Tabs */}
-      <div className="hidden md:block px-4 py-2 border-b border-slate-100">
+      <div className="hidden md:block px-3 py-2 border-b border-slate-100">
         <div
           role="tablist"
           aria-label="ChatMe navigation"
-          className="grid grid-cols-3 gap-1 p-1 bg-[#F5F8FC] rounded-xl"
+          className="grid grid-cols-5 gap-1 p-1 bg-[#F5F8FC] rounded-xl"
         >
           <button
             type="button"
             role="tab"
+            aria-label="Chats"
             aria-selected={activeTab === 'chats'}
             onClick={() => onChangeTab('chats')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'chats'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
             <span>Chats</span>
             {totalUnreadMessages > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
                 {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
               </span>
             )}
           </button>
+
           <button
             type="button"
             role="tab"
+            aria-label="Workspaces"
+            aria-selected={activeTab === 'workspaces'}
+            onClick={() => onChangeTab('workspaces')}
+            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'workspaces'
+                ? 'bg-white text-[#0E4DA4] shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Teams</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-label="Work Hub"
+            aria-selected={activeTab === 'workhub'}
+            onClick={() => onChangeTab('workhub')}
+            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+              activeTab === 'workhub'
+                ? 'bg-white text-[#0E4DA4] shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5 shrink-0" />
+            <span>Work</span>
+            {openWorkItemsCount > 0 && (
+              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                {openWorkItemsCount > 99 ? '99+' : openWorkItemsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-label="Contacts"
             aria-selected={activeTab === 'contacts'}
             onClick={() => onChangeTab('contacts')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'contacts'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
-            <span>Contacts</span>
+            <Users className="w-3.5 h-3.5 shrink-0" />
+            <span>People</span>
             {incomingPendingRequests.length > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
                 {incomingPendingRequests.length}
               </span>
             )}
           </button>
+
           <button
             type="button"
             role="tab"
+            aria-label="Profile"
             aria-selected={activeTab === 'profile'}
             onClick={() => onChangeTab('profile')}
-            className={`min-h-[40px] rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] px-1 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
               activeTab === 'profile'
                 ? 'bg-white text-[#0E4DA4] shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <User className="w-3.5 h-3.5" />
-            Profile
+            <User className="w-3.5 h-3.5 shrink-0" />
+            <span>Me</span>
           </button>
         </div>
       </div>
 
       {/* Tab Body */}
       <div key={activeTab} className="flex-1 overflow-y-auto animate-chatme-screen-in">
+        {activeTab === 'workspaces' && (
+          <WorkspacesPanel
+            workspace={workspace}
+            workspaces={workspaces}
+            channels={channels}
+            members={members}
+            invites={invites}
+            contacts={contacts}
+            directoryUsers={directoryUsers}
+            currentUid={user.uid}
+            activeChannelId={activeChannelId}
+            focusMode={focusMode}
+            onSelectWorkspace={onSelectWorkspace}
+            onSelectChannel={onSelectChannel}
+            onCreateWorkspace={onCreateWorkspace}
+            onCreateChannel={onCreateChannel}
+            onCreateDepartment={onCreateDepartment}
+            onCreateTeam={onCreateTeam}
+            onToggleTeamMember={onToggleTeamMember}
+            onAddMember={onAddMember}
+            onRemoveMember={onRemoveMember}
+            onSendInvite={onSendInvite}
+            onOpenFocusMode={onOpenFocusMode}
+            onOpenSecurityModal={onOpenSecurityModal}
+            onOpenAdminConsole={onOpenAdminConsole}
+            onOpenIntegrations={onOpenIntegrations}
+            onLockNow={onLockNow}
+            hasPinConfigured={hasPinConfigured}
+          />
+        )}
+
+        {activeTab === 'workhub' && (
+          <div className="p-4 space-y-3">
+            <div className="rounded-2xl border border-[#0E4DA4]/20 bg-[#F5F8FC] p-4 space-y-2">
+              <p className="text-sm font-bold text-slate-900">Work Hub Active</p>
+              <p className="text-xs text-slate-600">
+                Manage Tasks, Approvals, Shared Documents, Meetings, Reminders, and Group Call Logs in the workspace pane.
+              </p>
+              <div className="pt-1 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenFocusMode}
+                  className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Moon className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                  Focus Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSecurityModal}
+                  className="h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                  Security &amp; NDPA
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {activeTab === 'chats' && (
           <div>
             <div className="divide-y divide-slate-100">
@@ -987,6 +1176,46 @@ export function Sidebar({
               </button>
             </div>
 
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <p className="text-xs font-bold text-slate-800">Focus, Security &amp; Integrations</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenFocusMode}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Moon className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                  Focus Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSecurityModal}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                  Security &amp; NDPA
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenIntegrations}
+                  className="h-10 px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-xs font-semibold text-slate-800 hover:bg-[#EBF2FC] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Webhook className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                  Integrations
+                </button>
+                {hasPinConfigured && (
+                  <button
+                    type="button"
+                    onClick={onLockNow}
+                    className="h-10 px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Lock App
+                  </button>
+                )}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={isSavingProfile}
@@ -1001,20 +1230,21 @@ export function Sidebar({
       {/* Native Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden shrink-0 border-t border-slate-200 bg-white/95 backdrop-blur-xs safe-pb grid grid-cols-3"
+        className="md:hidden shrink-0 border-t border-slate-200 bg-white/95 backdrop-blur-xs safe-pb grid grid-cols-5"
       >
         <button
           type="button"
           onClick={() => onChangeTab('chats')}
+          aria-label="Chats"
           aria-current={activeTab === 'chats' ? 'page' : undefined}
-          className={`min-h-[58px] py-1.5 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
             activeTab === 'chats' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
           <span className="relative inline-flex items-center justify-center">
-            <MessageSquare className="w-5 h-5" />
+            <MessageSquare className="w-4 h-4" />
             {totalUnreadMessages > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
                 {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
               </span>
             )}
@@ -1024,16 +1254,50 @@ export function Sidebar({
 
         <button
           type="button"
+          onClick={() => onChangeTab('workspaces')}
+          aria-label="Workspaces"
+          aria-current={activeTab === 'workspaces' ? 'page' : undefined}
+          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeTab === 'workspaces' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Building2 className="w-4 h-4" />
+          <span>Teams</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onChangeTab('workhub')}
+          aria-label="Work Hub"
+          aria-current={activeTab === 'workhub' ? 'page' : undefined}
+          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+            activeTab === 'workhub' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <span className="relative inline-flex items-center justify-center">
+            <Briefcase className="w-4 h-4" />
+            {openWorkItemsCount > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+                {openWorkItemsCount > 99 ? '99+' : openWorkItemsCount}
+              </span>
+            )}
+          </span>
+          <span>Work</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => onChangeTab('contacts')}
+          aria-label="Contacts"
           aria-current={activeTab === 'contacts' ? 'page' : undefined}
-          className={`min-h-[58px] py-1.5 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
             activeTab === 'contacts' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
           <span className="relative inline-flex items-center justify-center">
-            <Users className="w-5 h-5" />
+            <Users className="w-4 h-4" />
             {incomingPendingRequests.length > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
                 {incomingPendingRequests.length}
               </span>
             )}
@@ -1044,12 +1308,13 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => onChangeTab('profile')}
+          aria-label="Profile"
           aria-current={activeTab === 'profile' ? 'page' : undefined}
-          className={`min-h-[58px] py-1.5 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
             activeTab === 'profile' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <User className="w-5 h-5" />
+          <User className="w-4 h-4" />
           <span>Profile</span>
         </button>
       </nav>

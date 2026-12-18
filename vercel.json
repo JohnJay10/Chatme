@@ -35,6 +35,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/v1/(.*)",
+      "destination": "/api/v1-public"
+    },
+    {
       "source": "/((?!api/|assets/|src/|manifest\\.webmanifest|sw\\.js|sw-notifications\\.js|workbox-.*|pwa-.*|apple-touch-icon\\.png|icon\\.svg).*)",
       "destination": "/index.html"
     }

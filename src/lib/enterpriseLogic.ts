@@ -1,0 +1,812 @@
+export type WorkspaceRole = 'owner' | 'admin' | 'moderator' | 'member' | 'guest';
+
+export interface WorkspaceDepartment {
+  id: string;
+  name: string;
+  leadUid: string;
+}
+
+export interface WorkspaceTeam {
+  id: string;
+  departmentId: string;
+  name: string;
+  memberUids: string[];
+}
+
+export interface WorkspaceMember {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone?: string;
+  role: WorkspaceRole;
+  departmentId?: string;
+  teamId?: string;
+  joinedAt: string;
+  expiresAt?: string; // Mandatory auto-expiry for guest role
+  status: 'active' | 'expired' | 'suspended';
+}
+
+export interface WorkspaceInvite {
+  id: string;
+  workspaceId: string;
+  channel: 'link' | 'email' | 'phone';
+  target: string;
+  role: WorkspaceRole;
+  token: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  accepted: boolean;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  description: string;
+  ownerUid: string;
+  departments: WorkspaceDepartment[];
+  teams: WorkspaceTeam[];
+  retentionDays: number; // 0 = unlimited
+  legalHold: boolean;
+  createdAt: string;
+}
+
+export type ChannelKind = 'standard' | 'announcement' | 'private';
+
+export interface WorkspaceChannel {
+  id: string;
+  workspaceId: string;
+  name: string;
+  topic: string;
+  kind: ChannelKind;
+  departmentId?: string;
+  teamId?: string;
+  disappearingTtlSec: number; // 0 = off
+  aiSummaryOptIn: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface BotInteractiveButton {
+  id: string;
+  label: string;
+  action: 'complete_task' | 'approve_item' | 'reject_item' | 'rsvp_going' | 'open_workhub';
+  targetId?: string;
+}
+
+export interface ChannelMessage {
+  id: string;
+  channelId: string;
+  workspaceId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole?: WorkspaceRole;
+  body: string;
+  parentMessageId?: string; // When set, reply belongs to a thread
+  seenByUids: string[]; // Used for Announcement read analytics
+  isBot?: boolean;
+  botButtons?: BotInteractiveButton[];
+  attachmentName?: string;
+  attachmentUrl?: string;
+  expiresAt?: string;
+  createdAt: string;
+  deletedAt?: string;
+}
+
+export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+
+export interface WorkspaceTask {
+  id: string;
+  workspaceId: string;
+  channelId?: string;
+  sourceConversationId?: string;
+  sourceMessageId?: string;
+  title: string;
+  description: string;
+  assigneeUid: string;
+  assigneeName: string;
+  createdByUid: string;
+  dueDate: string;
+  priority: TaskPriority;
+  status: TaskStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ApprovalDecision = 'pending' | 'approved' | 'rejected';
+
+export interface ApprovalAuditEntry {
+  id: string;
+  actorUid: string;
+  actorName: string;
+  action: 'requested' | 'approved' | 'rejected' | 'commented';
+  comment?: string;
+  timestamp: string;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  workspaceId: string;
+  channelId?: string;
+  conversationId?: string;
+  sourceMessageId?: string;
+  subject: string;
+  details: string;
+  fileName?: string;
+  requesterUid: string;
+  requesterName: string;
+  approverUid: string;
+  approverName: string;
+  status: ApprovalDecision;
+  auditTrail: ApprovalAuditEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocumentVersion {
+  version: number;
+  uploadedByUid: string;
+  uploadedByName: string;
+  notes: string;
+  sizeBytes: number;
+  dataUrl?: string;
+  createdAt: string;
+}
+
+export interface SharedDocument {
+  id: string;
+  workspaceId: string;
+  channelId: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  currentVersion: number;
+  versions: DocumentVersion[];
+  tags: string[];
+  updatedAt: string;
+}
+
+export type RsvpStatus = 'going' | 'maybe' | 'declined';
+
+export interface MeetingItem {
+  id: string;
+  workspaceId: string;
+  channelId: string;
+  title: string;
+  agenda: string;
+  startIso: string;
+  endIso: string;
+  organizerUid: string;
+  organizerName: string;
+  rsvps: Record<string, RsvpStatus>;
+  notes: string;
+  actionItems: string[];
+  postedSummaryToChannel: boolean;
+  createdAt: string;
+}
+
+export interface GroupCallRecord {
+  id: string;
+  scopeType: 'direct' | 'channel';
+  scopeId: string;
+  title: string;
+  callType: 'AUDIO' | 'VIDEO';
+  initiatorUid: string;
+  participantUids: string[];
+  status: 'ACTIVE' | 'ENDED' | 'MISSED';
+  startedAt: string;
+  endedAt?: string;
+  durationSec: number;
+}
+
+export interface ScheduledMessage {
+  id: string;
+  targetType: 'conversation' | 'channel';
+  targetId: string;
+  targetName: string;
+  senderUid: string;
+  body: string;
+  sendAtIso: string;
+  status: 'scheduled' | 'sent' | 'canceled';
+  createdAt: string;
+}
+
+export interface FollowUpReminder {
+  id: string;
+  targetType: 'conversation' | 'channel';
+  targetId: string;
+  targetLabel: string;
+  messageId?: string;
+  messageSnippet: string;
+  ownerUid: string;
+  conditionText: string;
+  remindAtIso: string;
+  status: 'pending' | 'triggered' | 'dismissed';
+  createdAt: string;
+}
+
+export interface FocusModeSettings {
+  enabled: boolean;
+  workHoursStart: string; // "09:00"
+  workHoursEnd: string; // "17:00"
+  dndEnabled: boolean;
+  dndStart: string; // "21:00"
+  dndEnd: string; // "07:00"
+  autoReplyText: string;
+  vipUids: string[];
+}
+
+export interface DeviceSession {
+  deviceId: string;
+  deviceName: string;
+  platform: 'WEB' | 'ANDROID' | 'IOS';
+  locationLabel: string;
+  lastActiveAt: string;
+  current: boolean;
+  revoked: boolean;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  workspaceId: string;
+  actorUid: string;
+  actorName: string;
+  action: string;
+  targetLabel: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface NdpaComplianceRequest {
+  id: string;
+  type: 'export' | 'deletion';
+  requesterUid: string;
+  requesterEmail: string;
+  status: 'completed' | 'queued';
+  reason?: string;
+  createdAt: string;
+}
+
+export type ScopedApiKeyScope =
+  | 'read:messages'
+  | 'write:messages'
+  | 'read:tasks'
+  | 'manage:webhooks';
+
+export interface ScopedApiKey {
+  id: string;
+  workspaceId: string;
+  name: string;
+  prefix: string;
+  keyHash: string;
+  scopes: ScopedApiKeyScope[];
+  createdAt: string;
+  lastUsedAt?: string;
+  revoked: boolean;
+}
+
+export interface WebhookSubscription {
+  id: string;
+  workspaceId: string;
+  name: string;
+  url: string;
+  events: Array<'message.created' | 'task.created' | 'approval.updated' | 'meeting.created'>;
+  secretPreview: string;
+  active: boolean;
+  lastDeliveryStatus?: string;
+  createdAt: string;
+}
+
+export type ExternalToolProvider =
+  | 'google_calendar'
+  | 'google_drive'
+  | 'notion'
+  | 'trello';
+
+export interface ExternalIntegration {
+  provider: ExternalToolProvider;
+  label: string;
+  connected: boolean;
+  accountLabel: string;
+  targetResource: string;
+  lastSyncedAt?: string;
+}
+
+export interface AISummaryResult {
+  decisions: string[];
+  openQuestions: string[];
+  deadlines: string[];
+  summaryBullets: string[];
+  generatedAt: string;
+  messageCount: number;
+}
+
+// --- RBAC & Guest Expiration ---
+
+export function isMemberAccessActive(member: WorkspaceMember, nowMs = Date.now()): boolean {
+  if (member.status !== 'active') return false;
+  if (member.role === 'guest' && member.expiresAt) {
+    const expMs = Date.parse(member.expiresAt);
+    if (!Number.isNaN(expMs) && expMs <= nowMs) return false;
+  }
+  return true;
+}
+
+export function canMemberPostInChannel(
+  member: WorkspaceMember | undefined,
+  channel: WorkspaceChannel,
+  nowMs = Date.now(),
+): boolean {
+  if (!member || !isMemberAccessActive(member, nowMs)) return false;
+  if (channel.kind === 'announcement') {
+    return member.role === 'owner' || member.role === 'admin' || member.role === 'moderator';
+  }
+  return true;
+}
+
+export function canMemberManageWorkspace(
+  member: WorkspaceMember | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!member || !isMemberAccessActive(member, nowMs)) return false;
+  return member.role === 'owner' || member.role === 'admin';
+}
+
+export function canMemberModerateChannel(
+  member: WorkspaceMember | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!member || !isMemberAccessActive(member, nowMs)) return false;
+  return member.role === 'owner' || member.role === 'admin' || member.role === 'moderator';
+}
+
+export function addDepartmentToWorkspace(
+  workspace: Workspace,
+  name: string,
+  leadUid: string,
+  deptId = `dept_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+): Workspace {
+  const cleanName = name.trim().slice(0, 80);
+  if (!cleanName) return workspace;
+  return {
+    ...workspace,
+    departments: [
+      ...workspace.departments,
+      { id: deptId, name: cleanName, leadUid },
+    ],
+  };
+}
+
+export function addTeamToWorkspace(
+  workspace: Workspace,
+  departmentId: string,
+  name: string,
+  memberUids: string[] = [],
+  teamId = `team_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+): Workspace {
+  const cleanName = name.trim().slice(0, 80);
+  if (!cleanName || !departmentId) return workspace;
+  return {
+    ...workspace,
+    teams: [
+      ...workspace.teams,
+      {
+        id: teamId,
+        departmentId,
+        name: cleanName,
+        memberUids: Array.from(new Set(memberUids.filter(Boolean))),
+      },
+    ],
+  };
+}
+
+export function toggleMemberInTeam(
+  workspace: Workspace,
+  teamId: string,
+  memberUid: string,
+): Workspace {
+  if (!memberUid) return workspace;
+  return {
+    ...workspace,
+    teams: workspace.teams.map((t) => {
+      if (t.id !== teamId) return t;
+      const exists = t.memberUids.includes(memberUid);
+      return {
+        ...t,
+        memberUids: exists
+          ? t.memberUids.filter((id) => id !== memberUid)
+          : [...t.memberUids, memberUid],
+      };
+    }),
+  };
+}
+
+export function buildWorkspaceMemberRecord(params: {
+  uid?: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  role: WorkspaceRole;
+  departmentId?: string;
+  teamId?: string;
+  guestDays?: number;
+  nowMs?: number;
+}): WorkspaceMember {
+  const nowMs = params.nowMs ?? Date.now();
+  const safeUid =
+    params.uid?.trim() ||
+    `person_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const cleanName = params.displayName.trim().slice(0, 80) || 'Team Member';
+  const guestDays = Math.max(1, Math.min(365, params.guestDays ?? 7));
+
+  return {
+    uid: safeUid,
+    displayName: cleanName,
+    email: (params.email || '').trim().slice(0, 254),
+    ...(params.phone?.trim() ? { phone: params.phone.trim().slice(0, 40) } : {}),
+    role: params.role,
+    ...(params.departmentId ? { departmentId: params.departmentId } : {}),
+    ...(params.teamId ? { teamId: params.teamId } : {}),
+    joinedAt: new Date(nowMs).toISOString(),
+    ...(params.role === 'guest'
+      ? { expiresAt: new Date(nowMs + guestDays * 86400_000).toISOString() }
+      : {}),
+    status: 'active',
+  };
+}
+
+// --- Announcement Read Analytics ---
+
+export function getAnnouncementReadAnalytics(
+  message: ChannelMessage,
+  activeMembers: WorkspaceMember[],
+): {
+  seenCount: number;
+  totalMembers: number;
+  readRatePct: number;
+  seenByNames: string[];
+  unseenNames: string[];
+} {
+  const seenSet = new Set(message.seenByUids);
+  const seenByNames: string[] = [];
+  const unseenNames: string[] = [];
+
+  for (const m of activeMembers) {
+    if (seenSet.has(m.uid)) {
+      seenByNames.push(m.displayName);
+    } else {
+      unseenNames.push(m.displayName);
+    }
+  }
+  const totalMembers = activeMembers.length;
+  const seenCount = seenByNames.length;
+  const readRatePct = totalMembers > 0 ? Math.round((seenCount / totalMembers) * 100) : 0;
+  return { seenCount, totalMembers, readRatePct, seenByNames, unseenNames };
+}
+
+// --- Thread Replies ---
+
+export function getThreadReplies(
+  messages: ChannelMessage[],
+  parentMessageId: string,
+): ChannelMessage[] {
+  return messages
+    .filter((m) => m.parentMessageId === parentMessageId && !m.deletedAt)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function countThreadRepliesByParent(messages: ChannelMessage[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const m of messages) {
+    if (m.parentMessageId && !m.deletedAt) {
+      counts[m.parentMessageId] = (counts[m.parentMessageId] || 0) + 1;
+    }
+  }
+  return counts;
+}
+
+// --- Documents Versioning & Search ---
+
+export function addDocumentVersion(
+  doc: SharedDocument,
+  uploaderUid: string,
+  uploaderName: string,
+  notes: string,
+  sizeBytes: number,
+  dataUrl?: string,
+  nowIso = new Date().toISOString(),
+): SharedDocument {
+  const nextVersion = doc.currentVersion + 1;
+  return {
+    ...doc,
+    currentVersion: nextVersion,
+    updatedAt: nowIso,
+    versions: [
+      {
+        version: nextVersion,
+        uploadedByUid: uploaderUid,
+        uploadedByName: uploaderName,
+        notes: notes.trim() || `Revision v${nextVersion}`,
+        sizeBytes,
+        dataUrl,
+        createdAt: nowIso,
+      },
+      ...doc.versions,
+    ],
+  };
+}
+
+export function searchSharedDocuments(
+  docs: SharedDocument[],
+  channelId: string | 'ALL',
+  queryText: string,
+): SharedDocument[] {
+  const q = queryText.trim().toLowerCase();
+  return docs.filter((d) => {
+    if (channelId !== 'ALL' && d.channelId !== channelId) return false;
+    if (!q) return true;
+    return (
+      d.title.toLowerCase().includes(q) ||
+      d.fileName.toLowerCase().includes(q) ||
+      d.tags.some((t) => t.toLowerCase().includes(q)) ||
+      d.versions.some((v) => v.notes.toLowerCase().includes(q))
+    );
+  });
+}
+
+// --- Calendar Sync (.ics & Google Calendar Link) ---
+
+function formatIcsTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '20260101T090000Z';
+  return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function escapeIcsText(raw: string): string {
+  return raw.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+}
+
+export function buildMeetingIcsContent(meeting: MeetingItem): string {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//ChatMe//Enterprise Scheduling//EN',
+    'BEGIN:VEVENT',
+    `UID:${meeting.id}@chatme.app`,
+    `DTSTAMP:${formatIcsTimestamp(meeting.createdAt)}`,
+    `DTSTART:${formatIcsTimestamp(meeting.startIso)}`,
+    `DTEND:${formatIcsTimestamp(meeting.endIso)}`,
+    `SUMMARY:${escapeIcsText(meeting.title)}`,
+    `DESCRIPTION:${escapeIcsText(meeting.agenda)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return lines.join('\r\n');
+}
+
+export function buildGoogleCalendarUrl(meeting: MeetingItem): string {
+  const dates = `${formatIcsTimestamp(meeting.startIso)}/${formatIcsTimestamp(meeting.endIso)}`;
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: meeting.title,
+    dates,
+    details: meeting.agenda,
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+// --- Focus Mode, Work Hours & VIP Routing ---
+
+function parseHhMmToMinutes(hhmm: string): number {
+  const match = hhmm.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return 0;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function isTimeInRange(currentMin: number, startMin: number, endMin: number): boolean {
+  if (startMin <= endMin) {
+    return currentMin >= startMin && currentMin < endMin;
+  }
+  // Overnight wrap (e.g., 21:00 to 07:00)
+  return currentMin >= startMin || currentMin < endMin;
+}
+
+export function evaluateFocusRouting(
+  settings: FocusModeSettings,
+  senderUid: string,
+  nowDate = new Date(),
+): {
+  allowNotification: boolean;
+  shouldSendAutoReply: boolean;
+  reason: 'normal' | 'vip_breakthrough' | 'dnd_muted' | 'outside_work_hours';
+} {
+  if (!settings.enabled) {
+    return { allowNotification: true, shouldSendAutoReply: false, reason: 'normal' };
+  }
+  if (settings.vipUids.includes(senderUid)) {
+    return { allowNotification: true, shouldSendAutoReply: false, reason: 'vip_breakthrough' };
+  }
+  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+  if (
+    settings.dndEnabled &&
+    isTimeInRange(nowMin, parseHhMmToMinutes(settings.dndStart), parseHhMmToMinutes(settings.dndEnd))
+  ) {
+    return { allowNotification: false, shouldSendAutoReply: true, reason: 'dnd_muted' };
+  }
+  const inWorkHours = isTimeInRange(
+    nowMin,
+    parseHhMmToMinutes(settings.workHoursStart),
+    parseHhMmToMinutes(settings.workHoursEnd),
+  );
+  if (!inWorkHours) {
+    return { allowNotification: false, shouldSendAutoReply: true, reason: 'outside_work_hours' };
+  }
+  return { allowNotification: true, shouldSendAutoReply: false, reason: 'normal' };
+}
+
+// --- Scheduled Messages, Follow-Ups & Disappearing Messages ---
+
+export function getDueScheduledMessages(
+  items: ScheduledMessage[],
+  nowMs = Date.now(),
+): ScheduledMessage[] {
+  return items.filter(
+    (s) => s.status === 'scheduled' && Date.parse(s.sendAtIso) <= nowMs,
+  );
+}
+
+export function getDueFollowUpReminders(
+  reminders: FollowUpReminder[],
+  nowMs = Date.now(),
+): FollowUpReminder[] {
+  return reminders.filter(
+    (r) => r.status === 'pending' && Date.parse(r.remindAtIso) <= nowMs,
+  );
+}
+
+export function computeDisappearingExpiryIso(
+  ttlSeconds: number,
+  createdAtIso = new Date().toISOString(),
+): string | undefined {
+  if (!ttlSeconds || ttlSeconds <= 0) return undefined;
+  const start = Date.parse(createdAtIso);
+  if (Number.isNaN(start)) return undefined;
+  return new Date(start + ttlSeconds * 1000).toISOString();
+}
+
+export function isMessageExpiredByTimer(
+  expiresAt: string | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!expiresAt) return false;
+  const exp = Date.parse(expiresAt);
+  return !Number.isNaN(exp) && exp <= nowMs;
+}
+
+// --- Retention Policies & Legal Hold ---
+
+export function canDeleteMessageUnderCompliance(
+  workspace: Workspace | null | undefined,
+): {
+  allowed: boolean;
+  reason?: string;
+} {
+  if (workspace?.legalHold) {
+    return {
+      allowed: false,
+      reason: 'Legal Hold is active for this organization. Message and file deletion is locked.',
+    };
+  }
+  return { allowed: true };
+}
+
+// --- Bot Slash Commands ---
+
+export type ParsedSlashCommand =
+  | { kind: 'task'; title: string }
+  | { kind: 'approve'; subject: string }
+  | { kind: 'remind'; condition: string }
+  | { kind: 'meet'; title: string }
+  | { kind: 'summary' }
+  | { kind: 'help' }
+  | null;
+
+export function parseSlashCommand(input: string): ParsedSlashCommand {
+  const trimmed = input.trim();
+  if (!trimmed.startsWith('/')) return null;
+  const spaceIdx = trimmed.indexOf(' ');
+  const cmd = (spaceIdx === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIdx)).toLowerCase();
+  const arg = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx + 1).trim();
+
+  switch (cmd) {
+    case 'task':
+      return { kind: 'task', title: arg || 'Follow up on team action item' };
+    case 'approve':
+      return { kind: 'approve', subject: arg || 'Sign-off requested by team' };
+    case 'remind':
+      return { kind: 'remind', condition: arg || 'Follow up if no reply in 24 hours' };
+    case 'meet':
+      return { kind: 'meet', title: arg || 'Quick Team Sync' };
+    case 'summary':
+      return { kind: 'summary' };
+    case 'help':
+      return { kind: 'help' };
+    default:
+      return null;
+  }
+}
+
+// --- Scoped API Keys & NDPA Export ---
+
+export async function generateScopedApiKeyMaterial(
+  workspaceId: string,
+  name: string,
+  scopes: ScopedApiKeyScope[],
+): Promise<{ rawSecret: string; keyRecord: ScopedApiKey }> {
+  const randomBytes = globalThis.crypto.getRandomValues(new Uint8Array(18));
+  const token = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const rawSecret = `cm_live_${token}`;
+  const prefix = rawSecret.slice(0, 14);
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(rawSecret),
+  );
+  const keyHash = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  return {
+    rawSecret,
+    keyRecord: {
+      id: `key_${Date.now().toString(36)}`,
+      workspaceId,
+      name: name.trim() || 'API Integration Key',
+      prefix,
+      keyHash,
+      scopes,
+      createdAt: new Date().toISOString(),
+      revoked: false,
+    },
+  };
+}
+
+export function buildNdpaExportPayload(params: {
+  user: { uid: string; email: string; displayName: string; about: string };
+  workspace: Workspace;
+  tasks: WorkspaceTask[];
+  approvals: ApprovalRequest[];
+  meetings: MeetingItem[];
+  auditLogs: AuditLogEntry[];
+  messageCount: number;
+}): string {
+  return JSON.stringify(
+    {
+      schema: 'chatme-ndpa-export-v1',
+      regulation: 'Nigeria Data Protection Act (NDPA)',
+      exportedAt: new Date().toISOString(),
+      subject: params.user,
+      workspaceSummary: {
+        id: params.workspace.id,
+        name: params.workspace.name,
+        retentionDays: params.workspace.retentionDays,
+        legalHold: params.workspace.legalHold,
+      },
+      counts: {
+        directAndChannelMessages: params.messageCount,
+        tasks: params.tasks.length,
+        approvals: params.approvals.length,
+        meetings: params.meetings.length,
+        auditLogs: params.auditLogs.length,
+      },
+      tasks: params.tasks,
+      approvals: params.approvals,
+      meetings: params.meetings,
+      auditLogs: params.auditLogs,
+    },
+    null,
+    2,
+  );
+}

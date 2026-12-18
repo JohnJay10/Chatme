@@ -76,7 +76,8 @@ export interface ChatMessage {
   editedAt?: string;
   deletedFor?: string[];
   deletedForEveryone?: boolean;
-  encryptionVersion: 0;
+  encryptionVersion: 0 | 1;
+  expiresAt?: string;
   status: MessageStatus;
   createdAt: string;
   deliveredAt?: string;
@@ -136,6 +137,8 @@ export interface OutboxQueueItem {
   mediaDataUrl?: string;
   replyTo?: ReplySnapshot;
   forwarded?: boolean;
+  encryptionVersion?: 0 | 1;
+  expiresAt?: string;
   createdAt: string;
   attempts: number;
   nextRetryAt: number;

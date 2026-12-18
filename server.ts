@@ -4,6 +4,8 @@ import express from 'express';
 import healthHandler from './api/health.ts';
 import iceServersHandler from './api/ice-servers.ts';
 import sessionHandler from './api/session.ts';
+import aiSummaryHandler from './api/ai-summary.ts';
+import v1PublicHandler from './api/v1-public.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -12,7 +14,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '128kb' }));
 
   app.get('/api/health', (req, res) => {
     void healthHandler(req, res);
@@ -24,6 +26,18 @@ async function startServer() {
 
   app.post('/api/session', (req, res) => {
     void sessionHandler(req, res);
+  });
+
+  app.post('/api/ai-summary', (req, res) => {
+    void aiSummaryHandler(req, res);
+  });
+
+  app.all('/api/v1/*', (req, res) => {
+    void v1PublicHandler(req, res);
+  });
+
+  app.all('/api/v1-public', (req, res) => {
+    void v1PublicHandler(req, res);
   });
 
   if (IS_PROD) {

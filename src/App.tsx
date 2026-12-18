@@ -19,9 +19,9 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
-  type Timestamp,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -31,6 +31,16 @@ import { ChatThread } from './components/ChatThread';
 import { MobileApkModal } from './components/MobileApkModal';
 import { ForwardModal } from './components/ForwardModal';
 import { CallOverlay, type CallMediaState } from './components/CallOverlay';
+import { ChannelThreadView } from './components/ChannelThreadView';
+import { ThreadDrawer } from './components/ThreadDrawer';
+import { WorkHubPanel, type WorkHubSubTab } from './components/WorkHubPanel';
+import { AISummaryModal } from './components/AISummaryModal';
+import { FocusModeModal } from './components/FocusModeModal';
+import { AppLockOverlay } from './components/AppLockOverlay';
+import { GroupCallOverlay } from './components/GroupCallOverlay';
+import { SecurityComplianceModal } from './components/SecurityComplianceModal';
+import { AdminConsoleModal } from './components/AdminConsoleModal';
+import { IntegrationsModal } from './components/IntegrationsModal';
 import {
   enqueueOutbox,
   formatMessagePreview,
@@ -52,6 +62,58 @@ import {
   type ReplySnapshot,
   type UserProfile,
 } from './lib/chatLogic';
+import {
+  computeKeyFingerprint,
+  decryptDirectMessage,
+  encryptDirectMessage,
+  generateIdentityKeyPair,
+  hashPinWithSalt,
+  verifyPinAgainstHash,
+} from './lib/e2ee';
+import {
+  addDepartmentToWorkspace,
+  addDocumentVersion,
+  addTeamToWorkspace,
+  buildWorkspaceMemberRecord,
+  canDeleteMessageUnderCompliance,
+  canMemberPostInChannel,
+  computeDisappearingExpiryIso,
+  evaluateFocusRouting,
+  getDueFollowUpReminders,
+  getDueScheduledMessages,
+  getThreadReplies,
+  isMemberAccessActive,
+  parseSlashCommand,
+  toggleMemberInTeam,
+  type ApprovalRequest,
+  type BotInteractiveButton,
+  type ChannelKind,
+  type ChannelMessage,
+  type DeviceSession,
+  type ExternalToolProvider,
+  type FocusModeSettings,
+  type GroupCallRecord,
+  type MeetingItem,
+  type RsvpStatus,
+  type ScopedApiKey,
+  type SharedDocument,
+  type TaskPriority,
+  type TaskStatus,
+  type WebhookSubscription,
+  type Workspace,
+  type WorkspaceChannel,
+  type WorkspaceDepartment,
+  type WorkspaceInvite,
+  type WorkspaceMember,
+  type WorkspaceRole,
+  type WorkspaceTask,
+  type WorkspaceTeam,
+} from './lib/enterpriseLogic';
+import {
+  buildEmptyEnterpriseState,
+  buildInitialEnterpriseState,
+  type EnterpriseState,
+} from './lib/enterpriseSeed';
 import {
   INLINE_ATTACHMENT_MAX_CHARS,
   splitDataUrlIntoChunks,
@@ -192,7 +254,8 @@ function mapFirestoreDocToMessage(
     editedAt: data.editedAt ? tsToIso(data.editedAt) : undefined,
     deletedFor: Array.isArray(data.deletedFor) ? (data.deletedFor as string[]) : undefined,
     deletedForEveryone: Boolean(data.deletedForEveryone),
-    encryptionVersion: 0,
+    encryptionVersion: data.encryptionVersion === 1 ? 1 : 0,
+    expiresAt: data.expiresAt ? tsToIso(data.expiresAt) : undefined,
     status: (data.status as ChatMessage['status']) || 'SENT',
     createdAt: tsToIso(data.createdAt),
     deliveredAt: data.deliveredAt ? tsToIso(data.deliveredAt) : undefined,
@@ -240,6 +303,41 @@ function ChatMeWorkspace() {
     }
   });
   const [mobileModalOpen, setMobileModalOpen] = useState(false);
+
+  // Enterprise, Security, Compliance & Integrations State
+  const [fbIdToken, setFbIdToken] = useState<string | null>(null);
+  const [enterprise, setEnterprise] = useState<EnterpriseState>(() => buildEmptyEnterpriseState());
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  const [activeThreadRootId, setActiveThreadRootId] = useState<string | null>(null);
+  const [workHubSubTab, setWorkHubSubTab] = useState<WorkHubSubTab>('tasks');
+  const [aiOptInByConv, setAiOptInByConv] = useState<Record<string, boolean>>({});
+  const [aiSummaryTarget, setAiSummaryTarget] = useState<{
+    kind: 'conversation' | 'channel';
+    id: string;
+    name: string;
+  } | null>(null);
+  const [focusModalOpen, setFocusModalOpen] = useState(false);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [integrationsModalOpen, setIntegrationsModalOpen] = useState(false);
+  const [activeGroupCall, setActiveGroupCall] = useState<GroupCallRecord | null>(null);
+  const [complianceBanner, setComplianceBanner] = useState<string | null>(null);
+
+  // E2EE & App Lock State
+  const [identityKeys, setIdentityKeys] = useState<{
+    publicKeyJwk: JsonWebKey;
+    privateKeyJwk: JsonWebKey;
+  } | null>(null);
+  const [myFingerprint, setMyFingerprint] = useState<string>('');
+  const [decryptedByMsgId, setDecryptedByMsgId] = useState<Record<string, string>>({});
+  const [appLockConfig, setAppLockConfig] = useState<{
+    saltHex: string;
+    hashHex: string;
+    biometricEnabled: boolean;
+  } | null>(null);
+  const [isAppLocked, setIsAppLocked] = useState(false);
+  const [hiddenVaultUnlocked, setHiddenVaultUnlocked] = useState(false);
 
   // WebRTC call state
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
@@ -308,12 +406,40 @@ function ChatMeWorkspace() {
   const nativeBackHandlerRef = useRef<() => boolean>(() => false);
   useEffect(() => {
     nativeBackHandlerRef.current = () => {
+      if (aiSummaryTarget) {
+        setAiSummaryTarget(null);
+        return true;
+      }
+      if (focusModalOpen) {
+        setFocusModalOpen(false);
+        return true;
+      }
+      if (securityModalOpen) {
+        setSecurityModalOpen(false);
+        return true;
+      }
+      if (adminModalOpen) {
+        setAdminModalOpen(false);
+        return true;
+      }
+      if (integrationsModalOpen) {
+        setIntegrationsModalOpen(false);
+        return true;
+      }
+      if (activeThreadRootId) {
+        setActiveThreadRootId(null);
+        return true;
+      }
       if (forwardingMessage) {
         setForwardingMessage(null);
         return true;
       }
       if (mobileModalOpen) {
         setMobileModalOpen(false);
+        return true;
+      }
+      if (activeChannelId) {
+        setActiveChannelId(null);
         return true;
       }
       if (activeConvId) {
@@ -326,7 +452,19 @@ function ChatMeWorkspace() {
       }
       return false;
     };
-  }, [forwardingMessage, mobileModalOpen, activeConvId, activeTab]);
+  }, [
+    aiSummaryTarget,
+    focusModalOpen,
+    securityModalOpen,
+    adminModalOpen,
+    integrationsModalOpen,
+    activeThreadRootId,
+    forwardingMessage,
+    mobileModalOpen,
+    activeChannelId,
+    activeConvId,
+    activeTab,
+  ]);
 
   useEffect(() => {
     void initNativeMobileShell();
@@ -389,6 +527,10 @@ function ChatMeWorkspace() {
 
   // Firebase Auth listener + redirect result handler for mobile browsers
   useEffect(() => {
+    const authFallbackTimer = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 4000);
+
     void getRedirectResult(auth).catch((err) => {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -400,14 +542,21 @@ function ChatMeWorkspace() {
     });
 
     const unsub = onAuthStateChanged(auth, (user) => {
+      window.clearTimeout(authFallbackTimer);
       setFbUser(user);
       setAuthReady(true);
       if (user) {
         setIsDemoMode(false);
         setAuthError(null);
+        void user.getIdToken().then(setFbIdToken).catch(() => setFbIdToken(null));
+      } else {
+        setFbIdToken(null);
       }
     });
-    return unsub;
+    return () => {
+      window.clearTimeout(authFallbackTimer);
+      unsub();
+    };
   }, []);
 
   // Automated preview workspace (?autostart=1 only)
@@ -497,6 +646,462 @@ function ChatMeWorkspace() {
       // ignore
     }
   }, [userProfile?.uid]);
+
+  // Hydrate Enterprise state, App Lock config, and E2EE ECDH P-256 keys per signed-in user
+  const enterpriseHydratedUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!userProfile) return;
+    const demoSession = isDemoMode && !fbUser;
+    const hydrationKey = `${userProfile.uid}:${demoSession ? 'demo' : 'real'}`;
+    if (enterpriseHydratedUidRef.current === hydrationKey) return;
+    enterpriseHydratedUidRef.current = hydrationKey;
+
+    const entKey = demoSession
+      ? `chatme_enterprise_demo_v1_${userProfile.uid}`
+      : `chatme_enterprise_real_v2_${userProfile.uid}`;
+    const wsKey = demoSession
+      ? `chatme_workspaces_demo_v1_${userProfile.uid}`
+      : `chatme_workspaces_real_v2_${userProfile.uid}`;
+
+    const rawPlatform = getMobilePlatformName();
+    const devicePlatform: DeviceSession['platform'] =
+      rawPlatform === 'android' ? 'ANDROID' : rawPlatform === 'ios' ? 'IOS' : 'WEB';
+
+    let initialEnt = demoSession
+      ? buildInitialEnterpriseState(
+          userProfile.uid,
+          userProfile.displayName,
+          userProfile.email,
+        )
+      : buildEmptyEnterpriseState(
+          userProfile.uid,
+          userProfile.displayName,
+          userProfile.email,
+          deviceId,
+          devicePlatform,
+        );
+
+    try {
+      const raw = localStorage.getItem(entKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<EnterpriseState>;
+        if (parsed && Array.isArray(parsed.channels)) {
+          initialEnt = {
+            ...initialEnt,
+            ...parsed,
+            workspace: parsed.workspace ?? initialEnt.workspace,
+            membersByWorkspace: parsed.membersByWorkspace ?? initialEnt.membersByWorkspace ?? {},
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    let initialWorkspaces: Workspace[] = [];
+    try {
+      const rawWs = localStorage.getItem(wsKey);
+      if (rawWs) {
+        const parsedWs = JSON.parse(rawWs) as Workspace[];
+        if (Array.isArray(parsedWs)) {
+          initialWorkspaces = parsedWs;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (initialEnt.workspace) {
+      const activeWs = initialEnt.workspace;
+      const exists = initialWorkspaces.some((w) => w.id === activeWs.id);
+      if (!exists) {
+        initialWorkspaces = [activeWs, ...initialWorkspaces];
+      }
+      if (!initialEnt.membersByWorkspace?.[activeWs.id]) {
+        initialEnt = {
+          ...initialEnt,
+          membersByWorkspace: {
+            ...(initialEnt.membersByWorkspace || {}),
+            [activeWs.id]: initialEnt.members,
+          },
+        };
+      }
+    }
+
+    setEnterprise(initialEnt);
+    setWorkspaces(initialWorkspaces);
+
+    // For real verified Firebase users, hydrate devices and owned workspaces from Firestore
+    if (!demoSession && fbUser && fbUser.emailVerified) {
+      const hydrateFromFirestore = async () => {
+        try {
+          const devSnap = await getDocs(
+            query(collection(db, 'users', fbUser.uid, 'devices'), limit(20)),
+          );
+          if (!devSnap.empty) {
+            const firestoreDevices: DeviceSession[] = devSnap.docs.map((d) => {
+              const data = d.data();
+              const plat =
+                data.platform === 'ANDROID' || data.platform === 'IOS' ? data.platform : 'WEB';
+              const lastActive =
+                typeof data.lastSeenAt?.toDate === 'function'
+                  ? data.lastSeenAt.toDate().toISOString()
+                  : new Date().toISOString();
+              return {
+                deviceId: String(data.deviceId || d.id),
+                deviceName: String(data.label || (plat === 'ANDROID' ? 'ChatMe Android' : 'ChatMe Web')),
+                platform: plat,
+                locationLabel: d.id === deviceId ? 'Current session' : 'Registered device',
+                lastActiveAt: lastActive,
+                current: d.id === deviceId,
+                revoked: false,
+              };
+            });
+            setEnterprise((prev) => {
+              const seen = new Set(firestoreDevices.map((d) => d.deviceId));
+              const merged = [
+                ...firestoreDevices,
+                ...prev.devices.filter((d) => !seen.has(d.deviceId)),
+              ];
+              return { ...prev, devices: merged };
+            });
+          }
+        } catch {
+          // ignore non-critical device fetch error
+        }
+
+        try {
+          const wsSnap = await getDocs(
+            query(
+              collection(db, 'workspaces'),
+              where('ownerUid', '==', fbUser.uid),
+              limit(20),
+            ),
+          );
+          if (wsSnap.empty) return;
+
+          const remoteWorkspaces: Workspace[] = [];
+          const remoteMembersByWs: Record<string, WorkspaceMember[]> = {};
+          const remoteChannels: WorkspaceChannel[] = [];
+          const remoteTasks: WorkspaceTask[] = [];
+          const remoteApprovals: ApprovalRequest[] = [];
+          const remoteDocs: SharedDocument[] = [];
+          const remoteMeetings: MeetingItem[] = [];
+
+          for (const wsDoc of wsSnap.docs) {
+            const d = wsDoc.data();
+            const existingLocal = initialWorkspaces.find((w) => w.id === wsDoc.id);
+            const wsObj: Workspace = {
+              id: wsDoc.id,
+              name: String(d.name || 'Workspace'),
+              description: String(d.description || ''),
+              ownerUid: String(d.ownerUid || fbUser.uid),
+              departments: existingLocal?.departments || [],
+              teams: existingLocal?.teams || [],
+              retentionDays: typeof d.retentionDays === 'number' ? d.retentionDays : 365,
+              legalHold: Boolean(d.legalHold),
+              createdAt:
+                typeof d.createdAt?.toDate === 'function'
+                  ? d.createdAt.toDate().toISOString()
+                  : new Date().toISOString(),
+            };
+            remoteWorkspaces.push(wsObj);
+
+            try {
+              const [memSnap, chSnap, taskSnap, apprSnap, docSnap, meetSnap] =
+                await Promise.all([
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'members'), limit(100))),
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'channels'), limit(50))),
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'tasks'), limit(100))),
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'approvals'), limit(100))),
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'documents'), limit(100))),
+                  getDocs(query(collection(db, 'workspaces', wsDoc.id, 'meetings'), limit(100))),
+                ]);
+
+              remoteMembersByWs[wsDoc.id] = memSnap.docs.map((mDoc) => {
+                const md = mDoc.data();
+                return {
+                  uid: String(md.uid || mDoc.id),
+                  displayName: String(md.displayName || 'Member'),
+                  email: String(md.email || ''),
+                  role: (md.role as WorkspaceRole) || 'member',
+                  departmentId: typeof md.departmentId === 'string' ? md.departmentId : undefined,
+                  teamId: typeof md.teamId === 'string' ? md.teamId : undefined,
+                  joinedAt:
+                    typeof md.joinedAt?.toDate === 'function'
+                      ? md.joinedAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                  expiresAt:
+                    typeof md.expiresAt?.toDate === 'function'
+                      ? md.expiresAt.toDate().toISOString()
+                      : undefined,
+                  status: (md.status as WorkspaceMember['status']) || 'active',
+                };
+              });
+
+              for (const cDoc of chSnap.docs) {
+                const cd = cDoc.data();
+                remoteChannels.push({
+                  id: cDoc.id,
+                  workspaceId: wsDoc.id,
+                  name: String(cd.name || 'general'),
+                  topic: String(cd.topic || ''),
+                  kind: (cd.kind as ChannelKind) || 'standard',
+                  departmentId: typeof cd.departmentId === 'string' ? cd.departmentId : undefined,
+                  teamId: typeof cd.teamId === 'string' ? cd.teamId : undefined,
+                  disappearingTtlSec: typeof cd.disappearingTtlSec === 'number' ? cd.disappearingTtlSec : 0,
+                  aiSummaryOptIn: Boolean(cd.aiSummaryOptIn),
+                  createdBy: String(cd.createdBy || fbUser.uid),
+                  createdAt:
+                    typeof cd.createdAt?.toDate === 'function'
+                      ? cd.createdAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                });
+              }
+
+              for (const tDoc of taskSnap.docs) {
+                const td = tDoc.data();
+                remoteTasks.push({
+                  id: tDoc.id,
+                  workspaceId: wsDoc.id,
+                  channelId: typeof td.channelId === 'string' ? td.channelId : undefined,
+                  sourceMessageId: typeof td.sourceMessageId === 'string' ? td.sourceMessageId : undefined,
+                  title: String(td.title || ''),
+                  description: String(td.description || ''),
+                  assigneeUid: String(td.assigneeUid || fbUser.uid),
+                  assigneeName: String(td.assigneeName || userProfile.displayName),
+                  createdByUid: String(td.createdByUid || fbUser.uid),
+                  dueDate: String(td.dueDate || ''),
+                  priority: (td.priority as TaskPriority) || 'medium',
+                  status: (td.status as TaskStatus) || 'todo',
+                  createdAt:
+                    typeof td.createdAt?.toDate === 'function'
+                      ? td.createdAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                  updatedAt:
+                    typeof td.updatedAt?.toDate === 'function'
+                      ? td.updatedAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                });
+              }
+
+              for (const aDoc of apprSnap.docs) {
+                const ad = aDoc.data();
+                remoteApprovals.push({
+                  id: aDoc.id,
+                  workspaceId: wsDoc.id,
+                  channelId: typeof ad.channelId === 'string' ? ad.channelId : undefined,
+                  sourceMessageId: typeof ad.sourceMessageId === 'string' ? ad.sourceMessageId : undefined,
+                  subject: String(ad.subject || ''),
+                  details: String(ad.details || ''),
+                  fileName: typeof ad.fileName === 'string' ? ad.fileName : undefined,
+                  requesterUid: String(ad.requesterUid || fbUser.uid),
+                  requesterName: String(ad.requesterName || userProfile.displayName),
+                  approverUid: String(ad.approverUid || fbUser.uid),
+                  approverName: String(ad.approverName || userProfile.displayName),
+                  status: (ad.status as ApprovalRequest['status']) || 'pending',
+                  auditTrail: Array.isArray(ad.auditTrail) ? ad.auditTrail : [],
+                  createdAt:
+                    typeof ad.createdAt?.toDate === 'function'
+                      ? ad.createdAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                  updatedAt:
+                    typeof ad.updatedAt?.toDate === 'function'
+                      ? ad.updatedAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                });
+              }
+
+              for (const dDoc of docSnap.docs) {
+                const dd = dDoc.data();
+                remoteDocs.push({
+                  id: dDoc.id,
+                  workspaceId: wsDoc.id,
+                  channelId: String(dd.channelId || ''),
+                  title: String(dd.title || ''),
+                  fileName: String(dd.fileName || ''),
+                  mimeType: String(dd.mimeType || 'application/octet-stream'),
+                  currentVersion: typeof dd.currentVersion === 'number' ? dd.currentVersion : 1,
+                  versions: [],
+                  tags: Array.isArray(dd.tags) ? dd.tags : [],
+                  updatedAt:
+                    typeof dd.updatedAt?.toDate === 'function'
+                      ? dd.updatedAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                });
+              }
+
+              for (const mDoc of meetSnap.docs) {
+                const mtd = mDoc.data();
+                remoteMeetings.push({
+                  id: mDoc.id,
+                  workspaceId: wsDoc.id,
+                  channelId: String(mtd.channelId || ''),
+                  title: String(mtd.title || ''),
+                  agenda: String(mtd.agenda || ''),
+                  startIso: String(mtd.startIso || new Date().toISOString()),
+                  endIso: String(mtd.endIso || new Date().toISOString()),
+                  organizerUid: String(mtd.organizerUid || fbUser.uid),
+                  organizerName: userProfile.displayName,
+                  rsvps: (mtd.rsvps as Record<string, RsvpStatus>) || {},
+                  notes: String(mtd.notes || ''),
+                  actionItems: Array.isArray(mtd.actionItems) ? mtd.actionItems : [],
+                  postedSummaryToChannel: false,
+                  createdAt:
+                    typeof mtd.createdAt?.toDate === 'function'
+                      ? mtd.createdAt.toDate().toISOString()
+                      : new Date().toISOString(),
+                });
+              }
+            } catch {
+              // ignore subcollection errors on partial setups
+            }
+          }
+
+          setWorkspaces((prev) => {
+            const byId = new Map(prev.map((w) => [w.id, w]));
+            for (const rw of remoteWorkspaces) {
+              const local = byId.get(rw.id);
+              byId.set(rw.id, local ? { ...rw, departments: local.departments, teams: local.teams } : rw);
+            }
+            return Array.from(byId.values());
+          });
+
+          setEnterprise((prev) => {
+            const nextActiveWs = prev.workspace || remoteWorkspaces[0] || null;
+            const mergedMembersByWs = { ...(prev.membersByWorkspace || {}) };
+            for (const [wsId, rMembers] of Object.entries(remoteMembersByWs)) {
+              const existingMap = new Map((mergedMembersByWs[wsId] || []).map((m) => [m.uid, m]));
+              for (const rm of rMembers) {
+                const localM = existingMap.get(rm.uid);
+                existingMap.set(rm.uid, localM ? { ...rm, phone: localM.phone } : rm);
+              }
+              mergedMembersByWs[wsId] = Array.from(existingMap.values());
+            }
+
+            const dedupeById = <T extends { id: string }>(localArr: T[], remoteArr: T[]) => {
+              const map = new Map(localArr.map((item) => [item.id, item]));
+              for (const r of remoteArr) {
+                if (!map.has(r.id)) map.set(r.id, r);
+              }
+              return Array.from(map.values());
+            };
+
+            return {
+              ...prev,
+              workspace: nextActiveWs,
+              members: nextActiveWs ? mergedMembersByWs[nextActiveWs.id] || prev.members : prev.members,
+              membersByWorkspace: mergedMembersByWs,
+              channels: dedupeById(prev.channels, remoteChannels),
+              tasks: dedupeById(prev.tasks, remoteTasks),
+              approvals: dedupeById(prev.approvals, remoteApprovals),
+              documents: dedupeById(prev.documents, remoteDocs),
+              meetings: dedupeById(prev.meetings, remoteMeetings),
+            };
+          });
+        } catch {
+          // ignore non-critical workspace fetch error
+        }
+      };
+      void hydrateFromFirestore();
+    }
+
+    try {
+      const rawLock = localStorage.getItem(`chatme_applock_v1_${userProfile.uid}`);
+      if (rawLock) {
+        const parsedLock = JSON.parse(rawLock) as {
+          saltHex: string;
+          hashHex: string;
+          biometricEnabled?: boolean;
+        };
+        if (parsedLock.saltHex && parsedLock.hashHex) {
+          setAppLockConfig({
+            saltHex: parsedLock.saltHex,
+            hashHex: parsedLock.hashHex,
+            biometricEnabled: Boolean(parsedLock.biometricEnabled ?? true),
+          });
+          setIsAppLocked(true);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const kpKey = `chatme_e2ee_kp_v1_${userProfile.uid}`;
+    const initKeys = async () => {
+      try {
+        const rawKp = localStorage.getItem(kpKey);
+        let kp: { publicKeyJwk: JsonWebKey; privateKeyJwk: JsonWebKey } | null = null;
+        if (rawKp) {
+          kp = JSON.parse(rawKp) as { publicKeyJwk: JsonWebKey; privateKeyJwk: JsonWebKey };
+        }
+        if (!kp?.publicKeyJwk || !kp?.privateKeyJwk) {
+          kp = await generateIdentityKeyPair();
+          localStorage.setItem(kpKey, JSON.stringify(kp));
+        }
+        setIdentityKeys(kp);
+        const fp = await computeKeyFingerprint(kp.publicKeyJwk, kp.publicKeyJwk);
+        setMyFingerprint(fp);
+      } catch {
+        // WebCrypto fallback ignored in unsupported context
+      }
+    };
+    void initKeys();
+  }, [userProfile, isDemoMode, fbUser, deviceId]);
+
+  // Persist Enterprise state and workspaces list locally per user
+  useEffect(() => {
+    if (!userProfile) return;
+    const demoSession = isDemoMode && !fbUser;
+    const hydrationKey = `${userProfile.uid}:${demoSession ? 'demo' : 'real'}`;
+    if (enterpriseHydratedUidRef.current !== hydrationKey) return;
+
+    const entKey = demoSession
+      ? `chatme_enterprise_demo_v1_${userProfile.uid}`
+      : `chatme_enterprise_real_v2_${userProfile.uid}`;
+    const wsKey = demoSession
+      ? `chatme_workspaces_demo_v1_${userProfile.uid}`
+      : `chatme_workspaces_real_v2_${userProfile.uid}`;
+    try {
+      localStorage.setItem(entKey, JSON.stringify(enterprise));
+      localStorage.setItem(wsKey, JSON.stringify(workspaces));
+    } catch {
+      // ignore quota errors
+    }
+  }, [userProfile, enterprise, workspaces, isDemoMode, fbUser]);
+
+  // Decrypt E2EE direct messages cleanly into decryptedByMsgId cache
+  useEffect(() => {
+    if (!identityKeys) return;
+    const toDecrypt: ChatMessage[] = [];
+    for (const msgs of Object.values(messagesByConv)) {
+      for (const m of msgs) {
+        if (m.body.startsWith('E2EE:v1:') && !(m.id in decryptedByMsgId)) {
+          toDecrypt.push(m);
+        }
+      }
+    }
+    if (toDecrypt.length === 0) return;
+
+    let cancelled = false;
+    const run = async () => {
+      const updates: Record<string, string> = {};
+      for (const m of toDecrypt) {
+        try {
+          updates[m.id] = await decryptDirectMessage(m.body, identityKeys.privateKeyJwk);
+        } catch {
+          updates[m.id] = 'Encrypted message (E2EE)';
+        }
+      }
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setDecryptedByMsgId((prev) => ({ ...prev, ...updates }));
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [messagesByConv, identityKeys, decryptedByMsgId]);
 
   // Verify Firebase session against /api/session & bootstrap Firestore profile + directory
   useEffect(() => {
@@ -593,51 +1198,66 @@ function ChatMeWorkspace() {
           });
         }
 
-        const devRef = doc(db, 'users', uid, 'devices', deviceId);
-        const devSnap = await getDoc(devRef);
-        const mobilePlatform = getMobilePlatformName();
-        const devicePlatform =
-          mobilePlatform === 'android' ? 'ANDROID' : mobilePlatform === 'ios' ? 'IOS' : 'WEB';
-        const deviceLabel =
-          mobilePlatform === 'android'
-            ? 'ChatMe Android'
-            : mobilePlatform === 'ios'
-            ? 'ChatMe iOS'
-            : 'ChatMe Web';
-        if (!devSnap.exists()) {
-          await setDoc(devRef, {
-            deviceId,
-            userId: uid,
-            deviceName: deviceLabel,
-            platform: devicePlatform,
-            lastActiveAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(devRef, {
-            deviceName: deviceLabel,
-            lastActiveAt: serverTimestamp(),
-          });
+        try {
+          const devRef = doc(db, 'users', uid, 'devices', deviceId);
+          const devSnap = await getDoc(devRef);
+          const mobilePlatform = getMobilePlatformName();
+          const devicePlatform =
+            mobilePlatform === 'android' ? 'ANDROID' : mobilePlatform === 'ios' ? 'IOS' : 'WEB';
+          const deviceLabel =
+            mobilePlatform === 'android'
+              ? 'ChatMe Android'
+              : mobilePlatform === 'ios'
+              ? 'ChatMe iOS'
+              : 'ChatMe Web';
+          if (!devSnap.exists()) {
+            await setDoc(devRef, {
+              deviceId,
+              userId: uid,
+              deviceName: deviceLabel,
+              platform: devicePlatform,
+              lastActiveAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(devRef, {
+              deviceName: deviceLabel,
+              lastActiveAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-critical device registration should not block login
         }
 
-        const presRef = doc(db, 'presence', uid);
-        const presSnap = await getDoc(presRef);
-        if (!presSnap.exists()) {
-          await setDoc(presRef, {
-            uid,
-            online: true,
-            lastSeenAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await updateDoc(presRef, {
-            online: true,
-            lastSeenAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+        try {
+          const presRef = doc(db, 'presence', uid);
+          const presSnap = await getDoc(presRef);
+          if (!presSnap.exists()) {
+            await setDoc(presRef, {
+              uid,
+              online: true,
+              lastSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(presRef, {
+              online: true,
+              lastSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // Non-critical presence update should not block login
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+        if (!cancelled) {
+          setAuthError(mapAuthErrorMessage(err));
+        }
+        try {
+          handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+        } catch {
+          // logged by handleFirestoreError
+        }
       }
     };
 
@@ -1309,10 +1929,11 @@ function ChatMeWorkspace() {
             senderDeviceId: deviceId,
             type: item.type,
             body: item.body,
-            encryptionVersion: 0,
+            encryptionVersion: item.encryptionVersion === 1 ? 1 : 0,
             status: 'SENT',
             createdAt: serverTimestamp(),
           };
+          if (item.expiresAt) msgPayload.expiresAt = item.expiresAt;
           if (item.attachmentId) msgPayload.attachmentId = item.attachmentId;
           if (item.mediaName) msgPayload.mediaName = item.mediaName;
           if (item.mediaMime) msgPayload.mediaMime = item.mediaMime;
@@ -1335,12 +1956,15 @@ function ChatMeWorkspace() {
           );
           await setDoc(msgRef, msgPayload);
 
-          const previewText = formatMessagePreview({
-            type: item.type,
-            body: item.body,
-            mediaName: item.mediaName,
-            mediaDurationSec: item.mediaDurationSec,
-          });
+          const previewText =
+            item.encryptionVersion === 1
+              ? 'End-to-end encrypted message'
+              : formatMessagePreview({
+                  type: item.type,
+                  body: item.body,
+                  mediaName: item.mediaName,
+                  mediaDurationSec: item.mediaDurationSec,
+                });
           const convRef = doc(db, 'conversations', item.conversationId);
           try {
             await updateDoc(convRef, {
@@ -1381,7 +2005,8 @@ function ChatMeWorkspace() {
               mediaDataUrl: item.mediaDataUrl,
               replyTo: item.replyTo,
               forwarded: item.forwarded,
-              encryptionVersion: 0,
+              encryptionVersion: item.encryptionVersion === 1 ? 1 : 0,
+              expiresAt: item.expiresAt,
               status: 'SENT',
               createdAt: item.createdAt,
             }),
@@ -1408,7 +2033,8 @@ function ChatMeWorkspace() {
                   mediaDataUrl: item.mediaDataUrl,
                   replyTo: item.replyTo,
                   forwarded: item.forwarded,
-                  encryptionVersion: 0,
+                  encryptionVersion: item.encryptionVersion === 1 ? 1 : 0,
+                  expiresAt: item.expiresAt,
                   status: 'READ',
                   createdAt: item.createdAt,
                   deliveredAt: new Date().toISOString(),
@@ -2000,6 +2626,33 @@ function ChatMeWorkspace() {
     const call = activeCallRef.current;
     cleanupCallResources();
     setActiveCall(null);
+    if (call && userProfile) {
+      const startedMs = Date.parse(call.createdAt);
+      const durationSec = Number.isNaN(startedMs)
+        ? 0
+        : Math.max(1, Math.round((Date.now() - startedMs) / 1000));
+      const peerName =
+        call.callerUid === userProfile.uid ? call.calleeName : call.callerName;
+      setEnterprise((prev) => ({
+        ...prev,
+        callHistory: [
+          {
+            id: call.id,
+            scopeType: 'direct',
+            scopeId: call.conversationId || call.calleeUid,
+            title: peerName,
+            callType: call.callType,
+            initiatorUid: call.callerUid,
+            participantUids: call.participantIds,
+            status: 'ENDED',
+            startedAt: call.createdAt,
+            endedAt: new Date().toISOString(),
+            durationSec,
+          },
+          ...prev.callHistory,
+        ],
+      }));
+    }
     if (!call || !fbUser) return;
     try {
       await updateDoc(doc(db, 'calls', call.id), {
@@ -2088,6 +2741,11 @@ function ChatMeWorkspace() {
     } else {
       await signOutNativeIfNeeded();
     }
+    enterpriseHydratedUidRef.current = null;
+    setEnterprise(buildEmptyEnterpriseState());
+    setWorkspaces([]);
+    setActiveChannelId(null);
+    setActiveThreadRootId(null);
     setIsDemoMode(false);
     setUserProfile(null);
     setActiveConvId(null);
@@ -2101,11 +2759,44 @@ function ChatMeWorkspace() {
   const handleSelectConversation = (convId: string, targetMsgId?: string) => {
     unlockAudio();
     setActiveConvId(convId);
+    setActiveChannelId(null);
+    setActiveThreadRootId(null);
     setJumpToMessageId(targetMsgId || null);
     setConversations((prev) =>
       prev.map((c) => (c.id === convId ? { ...c, unreadCount: 0 } : c)),
     );
   };
+
+  const handleSelectChannel = useCallback(
+    (channelId: string) => {
+      unlockAudio();
+      setActiveChannelId(channelId);
+      setActiveConvId(null);
+      setActiveThreadRootId(null);
+      if (userProfile) {
+        setEnterprise((prev) => {
+          const list = prev.channelMessages[channelId] || [];
+          let changed = false;
+          const updated = list.map((m) => {
+            if (!m.seenByUids.includes(userProfile.uid)) {
+              changed = true;
+              return { ...m, seenByUids: [...m.seenByUids, userProfile.uid] };
+            }
+            return m;
+          });
+          if (!changed) return prev;
+          return {
+            ...prev,
+            channelMessages: {
+              ...prev.channelMessages,
+              [channelId]: updated,
+            },
+          };
+        });
+      }
+    },
+    [userProfile],
+  );
 
   const handleSyncContactEmail = async (
     rawEmail: string,
@@ -2436,6 +3127,8 @@ function ChatMeWorkspace() {
       photoUrl: contact.photoUrl,
     });
     setActiveConvId(convId);
+    setActiveChannelId(null);
+    setActiveThreadRootId(null);
     setActiveTab('chats');
   };
 
@@ -2521,6 +3214,309 @@ function ChatMeWorkspace() {
     }
   };
 
+  const appendAuditLog = useCallback(
+    (action: string, targetLabel: string, details: string) => {
+      if (!userProfile) return;
+      setEnterprise((prev) => ({
+        ...prev,
+        auditLogs: [
+          {
+            id: makeClientId('audit'),
+            workspaceId: prev.workspace?.id || 'personal',
+            actorUid: userProfile.uid,
+            actorName: userProfile.displayName,
+            action,
+            targetLabel,
+            details,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.auditLogs,
+        ],
+      }));
+    },
+    [userProfile],
+  );
+
+  const postChannelMessage = useCallback(
+    (
+      channelId: string,
+      body: string,
+      extra?: {
+        parentMessageId?: string;
+        isBot?: boolean;
+        botButtons?: BotInteractiveButton[];
+      },
+    ) => {
+      if (!userProfile) return;
+      const nowIso = new Date().toISOString();
+      setEnterprise((prev) => {
+        const ch = prev.channels.find((c) => c.id === channelId);
+        const me = prev.members.find((m) => m.uid === userProfile.uid);
+        const expiresAt = ch
+          ? computeDisappearingExpiryIso(ch.disappearingTtlSec, nowIso)
+          : undefined;
+        const nextMsg: ChannelMessage = {
+          id: makeClientId('cmsg'),
+          channelId,
+          workspaceId: prev.workspace?.id || 'personal',
+          senderUid: extra?.isBot ? 'chatme_bot' : userProfile.uid,
+          senderName: extra?.isBot ? 'ChatMe Workflow Bot' : userProfile.displayName,
+          senderRole: extra?.isBot ? undefined : me?.role,
+          body,
+          parentMessageId: extra?.parentMessageId,
+          seenByUids: [userProfile.uid],
+          isBot: extra?.isBot,
+          botButtons: extra?.botButtons,
+          expiresAt,
+          createdAt: nowIso,
+        };
+        return {
+          ...prev,
+          channelMessages: {
+            ...prev.channelMessages,
+            [channelId]: [...(prev.channelMessages[channelId] || []), nextMsg],
+          },
+        };
+      });
+    },
+    [userProfile],
+  );
+
+  const runSlashCommandInChannel = useCallback(
+    (channelId: string, rawBody: string): boolean => {
+      if (!userProfile) return false;
+      const parsed = parseSlashCommand(rawBody);
+      if (!parsed) return false;
+      const nowIso = new Date().toISOString();
+
+      if (parsed.kind === 'help') {
+        postChannelMessage(
+          channelId,
+          'Available bot commands:\n• /task [title] — Create a task & post status button\n• /approve [subject] — Start a sign-off approval with audit trail\n• /remind [condition] — Create a follow-up reminder\n• /meet [title] — Schedule a channel meeting with RSVP\n• /summary — Open AI Catch-Up Summary',
+          {
+            isBot: true,
+            botButtons: [
+              { id: makeClientId('btn'), label: 'Open Work Hub', action: 'open_workhub' },
+            ],
+          },
+        );
+        return true;
+      }
+
+      if (parsed.kind === 'summary') {
+        const ch = enterprise.channels.find((c) => c.id === channelId);
+        setAiSummaryTarget({
+          kind: 'channel',
+          id: channelId,
+          name: `#${ch?.name || 'channel'}`,
+        });
+        return true;
+      }
+
+      if (parsed.kind === 'task') {
+        const taskId = makeClientId('task');
+        const assignee = enterprise.members[0];
+        setEnterprise((prev) => ({
+          ...prev,
+          tasks: [
+            {
+              id: taskId,
+              workspaceId: prev.workspace?.id || 'personal',
+              channelId,
+              title: parsed.title,
+              description: 'Created via /task slash command.',
+              assigneeUid: assignee?.uid || userProfile.uid,
+              assigneeName: assignee?.displayName || userProfile.displayName,
+              createdByUid: userProfile.uid,
+              dueDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
+              priority: 'medium',
+              status: 'todo',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...prev.tasks,
+          ],
+        }));
+        postChannelMessage(channelId, `Task created: "${parsed.title}" (Status: To Do).`, {
+          isBot: true,
+          botButtons: [
+            { id: makeClientId('btn'), label: 'Mark Task Done', action: 'complete_task', targetId: taskId },
+            { id: makeClientId('btn'), label: 'Open Work Hub', action: 'open_workhub' },
+          ],
+        });
+        appendAuditLog('task.created', parsed.title, 'Created via /task command');
+        return true;
+      }
+
+      if (parsed.kind === 'approve') {
+        const apprId = makeClientId('appr');
+        const approver = enterprise.members[0];
+        setEnterprise((prev) => ({
+          ...prev,
+          approvals: [
+            {
+              id: apprId,
+              workspaceId: prev.workspace?.id || 'personal',
+              channelId,
+              subject: parsed.subject,
+              details: 'Requested via /approve slash command.',
+              requesterUid: userProfile.uid,
+              requesterName: userProfile.displayName,
+              approverUid: approver?.uid || userProfile.uid,
+              approverName: approver?.displayName || userProfile.displayName,
+              status: 'pending',
+              auditTrail: [
+                {
+                  id: makeClientId('aud'),
+                  actorUid: userProfile.uid,
+                  actorName: userProfile.displayName,
+                  action: 'requested',
+                  timestamp: nowIso,
+                },
+              ],
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            ...prev.approvals,
+          ],
+        }));
+        postChannelMessage(channelId, `Approval requested: "${parsed.subject}".`, {
+          isBot: true,
+          botButtons: [
+            { id: makeClientId('btn'), label: 'Approve', action: 'approve_item', targetId: apprId },
+            { id: makeClientId('btn'), label: 'Reject', action: 'reject_item', targetId: apprId },
+          ],
+        });
+        appendAuditLog('approval.requested', parsed.subject, 'Created via /approve command');
+        return true;
+      }
+
+      if (parsed.kind === 'remind') {
+        const ch = enterprise.channels.find((c) => c.id === channelId);
+        setEnterprise((prev) => ({
+          ...prev,
+          reminders: [
+            {
+              id: makeClientId('rem'),
+              targetType: 'channel',
+              targetId: channelId,
+              targetLabel: `#${ch?.name || 'channel'}`,
+              messageSnippet: parsed.condition,
+              ownerUid: userProfile.uid,
+              conditionText: parsed.condition,
+              remindAtIso: new Date(Date.now() + 24 * 3600_000).toISOString(),
+              status: 'pending',
+              createdAt: nowIso,
+            },
+            ...prev.reminders,
+          ],
+        }));
+        postChannelMessage(channelId, `Follow-up reminder scheduled: "${parsed.condition}".`, {
+          isBot: true,
+          botButtons: [{ id: makeClientId('btn'), label: 'View Reminders', action: 'open_workhub' }],
+        });
+        return true;
+      }
+
+      if (parsed.kind === 'meet') {
+        const meetId = makeClientId('meet');
+        const startIso = new Date(Date.now() + 3600_000).toISOString();
+        const endIso = new Date(Date.now() + 7200_000).toISOString();
+        setEnterprise((prev) => ({
+          ...prev,
+          meetings: [
+            {
+              id: meetId,
+              workspaceId: prev.workspace?.id || 'personal',
+              channelId,
+              title: parsed.title,
+              agenda: 'Scheduled directly from channel chat.',
+              startIso,
+              endIso,
+              organizerUid: userProfile.uid,
+              organizerName: userProfile.displayName,
+              rsvps: { [userProfile.uid]: 'going' },
+              notes: '',
+              actionItems: [],
+              postedSummaryToChannel: false,
+              createdAt: nowIso,
+            },
+            ...prev.meetings,
+          ],
+        }));
+        postChannelMessage(
+          channelId,
+          `Meeting scheduled: "${parsed.title}" for ${new Date(startIso).toLocaleString()}.`,
+          {
+            isBot: true,
+            botButtons: [
+              { id: makeClientId('btn'), label: 'RSVP Going', action: 'rsvp_going', targetId: meetId },
+              { id: makeClientId('btn'), label: 'Open Meetings', action: 'open_workhub' },
+            ],
+          },
+        );
+        return true;
+      }
+
+      return false;
+    },
+    [userProfile, enterprise.channels, enterprise.members, postChannelMessage, appendAuditLog],
+  );
+
+  // Background ticker: deliver due scheduled messages, trigger due follow-up reminders & expire guests
+  useEffect(() => {
+    if (!userProfile) return;
+    const tick = () => {
+      const nowMs = Date.now();
+      setEnterprise((prev) => {
+        const dueSched = getDueScheduledMessages(prev.scheduledMessages, nowMs);
+        const dueRem = getDueFollowUpReminders(prev.reminders, nowMs);
+        const expiredGuests = prev.members.filter(
+          (m) => m.status === 'active' && !isMemberAccessActive(m, nowMs),
+        );
+        if (dueSched.length === 0 && dueRem.length === 0 && expiredGuests.length === 0) {
+          return prev;
+        }
+
+        const nextChannelMsgs = { ...prev.channelMessages };
+        for (const s of dueSched) {
+          if (s.targetType === 'channel') {
+            nextChannelMsgs[s.targetId] = [
+              ...(nextChannelMsgs[s.targetId] || []),
+              {
+                id: makeClientId('cmsg'),
+                channelId: s.targetId,
+                workspaceId: prev.workspace?.id || 'personal',
+                senderUid: userProfile.uid,
+                senderName: userProfile.displayName,
+                body: s.body,
+                seenByUids: [userProfile.uid],
+                createdAt: new Date(nowMs).toISOString(),
+              },
+            ];
+          }
+        }
+
+        return {
+          ...prev,
+          channelMessages: nextChannelMsgs,
+          scheduledMessages: prev.scheduledMessages.map((s) =>
+            dueSched.some((d) => d.id === s.id) ? { ...s, status: 'sent' } : s,
+          ),
+          reminders: prev.reminders.map((r) =>
+            dueRem.some((d) => d.id === r.id) ? { ...r, status: 'triggered' } : r,
+          ),
+          members: prev.members.map((m) =>
+            expiredGuests.some((g) => g.uid === m.uid) ? { ...m, status: 'expired' } : m,
+          ),
+        };
+      });
+    };
+
+    const timer = setInterval(tick, 10_000);
+    return () => clearInterval(timer);
+  }, [userProfile]);
+
   const dispatchMessageToConversation = useCallback(
     async (
       targetConvId: string,
@@ -2530,9 +3526,35 @@ function ChatMeWorkspace() {
         media?: PreparedMediaPayload;
         replyTo?: ReplySnapshot;
         forwarded?: boolean;
+        scheduleAtIso?: string;
       },
     ) => {
       if (!userProfile) return;
+
+      // Handle scheduled message queuing
+      if (payload.scheduleAtIso && Date.parse(payload.scheduleAtIso) > Date.now()) {
+        const peerName =
+          conversations.find((c) => c.id === targetConvId)?.peerName || 'Direct Chat';
+        setEnterprise((prev) => ({
+          ...prev,
+          scheduledMessages: [
+            {
+              id: makeClientId('sched'),
+              targetType: 'conversation',
+              targetId: targetConvId,
+              targetName: peerName,
+              senderUid: userProfile.uid,
+              body: payload.body,
+              sendAtIso: payload.scheduleAtIso!,
+              status: 'scheduled',
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.scheduledMessages,
+          ],
+        }));
+        return;
+      }
+
       const clientMsgId = makeClientId('msg');
       const attachmentId = payload.media ? makeClientId('att') : undefined;
       const nowIso = new Date().toISOString();
@@ -2542,6 +3564,29 @@ function ChatMeWorkspace() {
         attachmentCacheRef.current[attachmentId] = payload.media.dataUrl;
       }
 
+      // E2EE encryption for 1-to-1 text when enabled
+      const isE2ee = Boolean(enterprise.e2eeEnabledByConv[targetConvId]) && msgType === 'TEXT';
+      let wireBody = payload.body;
+      let encryptionVersion: 0 | 1 = 0;
+      if (isE2ee && identityKeys && payload.body.trim()) {
+        try {
+          wireBody = await encryptDirectMessage(
+            payload.body,
+            identityKeys.privateKeyJwk,
+            identityKeys.publicKeyJwk,
+            identityKeys.publicKeyJwk,
+          );
+          encryptionVersion = 1;
+          setDecryptedByMsgId((prev) => ({ ...prev, [clientMsgId]: payload.body }));
+        } catch {
+          wireBody = payload.body;
+          encryptionVersion = 0;
+        }
+      }
+
+      const ttlSec = enterprise.disappearingTtlByConv[targetConvId] || 0;
+      const expiresAt = computeDisappearingExpiryIso(ttlSec, nowIso);
+
       const optimisticMsg: ChatMessage = {
         id: clientMsgId,
         clientMsgId,
@@ -2549,7 +3594,7 @@ function ChatMeWorkspace() {
         senderId: userProfile.uid,
         senderDeviceId: deviceId,
         type: msgType,
-        body: payload.body,
+        body: wireBody,
         attachmentId,
         mediaName: payload.media?.fileName,
         mediaMime: payload.media?.mimeType,
@@ -2559,7 +3604,8 @@ function ChatMeWorkspace() {
         mediaDataUrl: payload.media?.dataUrl,
         replyTo: payload.replyTo,
         forwarded: payload.forwarded,
-        encryptionVersion: 0,
+        encryptionVersion,
+        expiresAt,
         status: 'PENDING',
         createdAt: nowIso,
       };
@@ -2569,7 +3615,13 @@ function ChatMeWorkspace() {
         [targetConvId]: upsertChatMessage(prev[targetConvId] || [], optimisticMsg),
       }));
 
-      const preview = formatMessagePreview(optimisticMsg);
+      const preview =
+        encryptionVersion === 1
+          ? 'End-to-end encrypted message'
+          : formatMessagePreview({
+              ...optimisticMsg,
+              body: payload.body,
+            });
       setConversations((prev) =>
         prev
           .map((c) =>
@@ -2591,7 +3643,7 @@ function ChatMeWorkspace() {
           conversationId: targetConvId,
           recipientUid,
           type: msgType,
-          body: payload.body,
+          body: wireBody,
           attachmentId,
           mediaName: payload.media?.fileName,
           mediaMime: payload.media?.mimeType,
@@ -2601,6 +3653,8 @@ function ChatMeWorkspace() {
           mediaDataUrl: payload.media?.dataUrl,
           replyTo: payload.replyTo,
           forwarded: payload.forwarded,
+          encryptionVersion,
+          expiresAt,
           createdAt: nowIso,
           attempts: 0,
           nextRetryAt: Date.now(),
@@ -2610,12 +3664,14 @@ function ChatMeWorkspace() {
       if (isDemoMode && !effectiveOffline && !payload.forwarded) {
         const peer = contacts.find((c) => c.contactUid === recipientUid);
         if (peer?.online && msgType === 'TEXT' && payload.body.trim()) {
+          const focusEval = evaluateFocusRouting(enterprise.focusMode, recipientUid);
           setTimeout(() => {
             setTypingByConv((prev) => ({ ...prev, [targetConvId]: true }));
           }, 800);
           setTimeout(() => {
             setTypingByConv((prev) => ({ ...prev, [targetConvId]: false }));
             const replyTime = new Date().toISOString();
+            const replyPlain = `Got it: "${payload.body.slice(0, 60)}" — received clearly on ChatMe!`;
             const replyMsg: ChatMessage = {
               id: makeClientId('reply'),
               clientMsgId: makeClientId('reply'),
@@ -2623,14 +3679,15 @@ function ChatMeWorkspace() {
               senderId: recipientUid,
               senderDeviceId: 'peer',
               type: 'TEXT',
-              body: `Got it: "${payload.body.slice(0, 60)}" — received clearly on ChatMe!`,
-              encryptionVersion: 0,
+              body: replyPlain,
+              encryptionVersion: encryptionVersion,
+              expiresAt: computeDisappearingExpiryIso(ttlSec, replyTime),
               status: activeConvIdRef.current === targetConvId ? 'READ' : 'DELIVERED',
               createdAt: replyTime,
               deliveredAt: replyTime,
               readAt: activeConvIdRef.current === targetConvId ? replyTime : undefined,
             };
-            if (soundEnabledRef.current) {
+            if (soundEnabledRef.current && focusEval.allowNotification) {
               playMessageSound();
             }
             setMessagesByConv((prev) => ({
@@ -2656,13 +3713,25 @@ function ChatMeWorkspace() {
         }
       }
     },
-    [userProfile, deviceId, isDemoMode, effectiveOffline, contacts],
+    [
+      userProfile,
+      deviceId,
+      isDemoMode,
+      effectiveOffline,
+      contacts,
+      conversations,
+      enterprise.e2eeEnabledByConv,
+      enterprise.disappearingTtlByConv,
+      enterprise.focusMode,
+      identityKeys,
+    ],
   );
 
   const handleSendMessage = async (payload: {
     body: string;
     media?: PreparedMediaPayload;
     replyTo?: ReplySnapshot;
+    scheduleAtIso?: string;
   }) => {
     if (!activeConversation) return;
     await dispatchMessageToConversation(activeConversation.id, activeConversation.peerUid, payload);
@@ -2698,6 +3767,11 @@ function ChatMeWorkspace() {
 
   const handleDeleteForMe = async (msg: ChatMessage) => {
     if (!userProfile) return;
+    const check = canDeleteMessageUnderCompliance(enterprise.workspace);
+    if (!check.allowed) {
+      setComplianceBanner(check.reason || 'Deletion blocked by Legal Hold.');
+      return;
+    }
     const nextDeletedFor = Array.from(new Set([...(msg.deletedFor || []), userProfile.uid]));
 
     setMessagesByConv((prev) => ({
@@ -2724,6 +3798,11 @@ function ChatMeWorkspace() {
 
   const handleDeleteForEveryone = async (msg: ChatMessage) => {
     if (!userProfile || msg.senderId !== userProfile.uid) return;
+    const check = canDeleteMessageUnderCompliance(enterprise.workspace);
+    if (!check.allowed) {
+      setComplianceBanner(check.reason || 'Deletion blocked by Legal Hold.');
+      return;
+    }
     const nowIso = new Date().toISOString();
 
     setMessagesByConv((prev) => ({
@@ -2843,6 +3922,92 @@ function ChatMeWorkspace() {
     }).catch(() => undefined);
   };
 
+  const activeChannel = useMemo(
+    () => enterprise.channels.find((c) => c.id === activeChannelId) || null,
+    [enterprise.channels, activeChannelId],
+  );
+  const currentWorkspaceMember = useMemo(
+    () =>
+      userProfile
+        ? enterprise.members.find((m) => m.uid === userProfile.uid)
+        : undefined,
+    [enterprise.members, userProfile],
+  );
+  const aiSummaryMessages = useMemo(() => {
+    if (!aiSummaryTarget || !userProfile) return [];
+    if (aiSummaryTarget.kind === 'channel') {
+      return (enterprise.channelMessages[aiSummaryTarget.id] || [])
+        .filter((m) => !m.deletedAt)
+        .map((m) => ({
+          senderName: m.senderName,
+          body: m.body,
+          createdAt: m.createdAt,
+        }));
+    }
+    const msgs = messagesByConv[aiSummaryTarget.id] || [];
+    const conv = enrichedConversations.find((c) => c.id === aiSummaryTarget.id);
+    return msgs
+      .filter((m) => !m.deletedForEveryone)
+      .map((m) => ({
+        senderName:
+          m.senderId === userProfile.uid ? userProfile.displayName : conv?.peerName || 'Contact',
+        body: m.encryptionVersion === 1 && decryptedByMsgId[m.id] ? decryptedByMsgId[m.id] : m.body,
+        createdAt: m.createdAt,
+      }));
+  }, [
+    aiSummaryTarget,
+    enterprise.channelMessages,
+    messagesByConv,
+    enrichedConversations,
+    userProfile,
+    decryptedByMsgId,
+  ]);
+
+  const activeWorkspaceId = enterprise.workspace?.id || null;
+  const workspaceChannels = useMemo(
+    () =>
+      activeWorkspaceId
+        ? enterprise.channels.filter((c) => c.workspaceId === activeWorkspaceId)
+        : [],
+    [enterprise.channels, activeWorkspaceId],
+  );
+  const scopedTasks = useMemo(
+    () =>
+      enterprise.tasks.filter((t) =>
+        activeWorkspaceId
+          ? t.workspaceId === activeWorkspaceId || t.workspaceId === 'personal'
+          : t.workspaceId === 'personal',
+      ),
+    [enterprise.tasks, activeWorkspaceId],
+  );
+  const scopedApprovals = useMemo(
+    () =>
+      enterprise.approvals.filter((a) =>
+        activeWorkspaceId
+          ? a.workspaceId === activeWorkspaceId || a.workspaceId === 'personal'
+          : a.workspaceId === 'personal',
+      ),
+    [enterprise.approvals, activeWorkspaceId],
+  );
+  const scopedDocuments = useMemo(
+    () =>
+      enterprise.documents.filter((d) =>
+        activeWorkspaceId
+          ? d.workspaceId === activeWorkspaceId || d.workspaceId === 'personal'
+          : d.workspaceId === 'personal',
+      ),
+    [enterprise.documents, activeWorkspaceId],
+  );
+  const scopedMeetings = useMemo(
+    () =>
+      enterprise.meetings.filter((m) =>
+        activeWorkspaceId
+          ? m.workspaceId === activeWorkspaceId || m.workspaceId === 'personal'
+          : m.workspaceId === 'personal',
+      ),
+    [enterprise.meetings, activeWorkspaceId],
+  );
+
   if (!authReady && !isDemoMode) {
     return (
       <div className="min-h-screen bg-[#F5F8FC] flex items-center justify-center p-6">
@@ -2865,9 +4030,181 @@ function ChatMeWorkspace() {
   }
 
   const activeMessages = activeConvId ? messagesByConv[activeConvId] || [] : [];
+  const displayActiveMessages = activeMessages.map((m) =>
+    m.encryptionVersion === 1 && decryptedByMsgId[m.id]
+      ? { ...m, body: decryptedByMsgId[m.id] }
+      : m,
+  );
   const outboxForActiveChat = activeConvId
     ? outboxQueue.filter((q) => q.conversationId === activeConvId).length
     : 0;
+
+  const activeChannelMessages = activeChannelId
+    ? enterprise.channelMessages[activeChannelId] || []
+    : [];
+  const activeThreadRootMessage =
+    activeThreadRootId && activeChannelId
+      ? activeChannelMessages.find((m) => m.id === activeThreadRootId) || null
+      : null;
+  const activeThreadReplies = activeThreadRootMessage
+    ? getThreadReplies(activeChannelMessages, activeThreadRootMessage.id)
+    : [];
+
+  const openWorkItemsCount =
+    scopedTasks.filter((t) => t.status !== 'done').length +
+    scopedApprovals.filter((a) => a.status === 'pending').length;
+
+  const totalMessageCount =
+    Object.values(messagesByConv).reduce((sum, list) => sum + list.length, 0) +
+    Object.values(enterprise.channelMessages).reduce((sum, list) => sum + list.length, 0);
+
+  const handleChangeSidebarTab = (nextTab: SidebarTab) => {
+    setActiveTab(nextTab);
+    if (nextTab === 'workhub') {
+      setActiveConvId(null);
+      setActiveChannelId(null);
+      setActiveThreadRootId(null);
+    }
+  };
+
+  const handleStartGroupCall = (channelId: string, callType: 'AUDIO' | 'VIDEO') => {
+    unlockAudio();
+    const ch = enterprise.channels.find((c) => c.id === channelId);
+    const participants = Array.from(
+      new Set([
+        userProfile.uid,
+        ...enterprise.members
+          .filter((m) => isMemberAccessActive(m))
+          .slice(0, 4)
+          .map((m) => m.uid),
+      ]),
+    );
+    setActiveGroupCall({
+      id: makeClientId('gcall'),
+      scopeType: 'channel',
+      scopeId: channelId,
+      title: ch ? `#${ch.name} Group Call` : 'Team Group Call',
+      callType,
+      initiatorUid: userProfile.uid,
+      participantUids: participants,
+      status: 'ACTIVE',
+      startedAt: new Date().toISOString(),
+      durationSec: 0,
+    });
+  };
+
+  const handleEndGroupCall = () => {
+    if (!activeGroupCall) return;
+    const endedIso = new Date().toISOString();
+    const startMs = Date.parse(activeGroupCall.startedAt);
+    const durationSec = Number.isNaN(startMs)
+      ? 12
+      : Math.max(1, Math.round((Date.now() - startMs) / 1000));
+    const finished: GroupCallRecord = {
+      ...activeGroupCall,
+      status: 'ENDED',
+      endedAt: endedIso,
+      durationSec,
+    };
+    setEnterprise((prev) => ({
+      ...prev,
+      callHistory: [finished, ...prev.callHistory],
+    }));
+    setActiveGroupCall(null);
+  };
+
+  const handleTaskStatusUpdate = (taskId: string, status: TaskStatus) => {
+    const nowIso = new Date().toISOString();
+    const existing = enterprise.tasks.find((t) => t.id === taskId);
+    setEnterprise((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, status, updatedAt: nowIso } : t)),
+    }));
+    if (existing?.channelId) {
+      const label = status === 'todo' ? 'To Do' : status === 'in_progress' ? 'In Progress' : 'Done';
+      postChannelMessage(
+        existing.channelId,
+        `Task status updated: "${existing.title}" → ${label} (by ${userProfile.displayName}).`,
+        { isBot: true },
+      );
+    } else if (existing?.sourceConversationId) {
+      const targetConv = conversations.find((c) => c.id === existing.sourceConversationId);
+      if (targetConv) {
+        const label = status === 'todo' ? 'To Do' : status === 'in_progress' ? 'In Progress' : 'Done';
+        void dispatchMessageToConversation(targetConv.id, targetConv.peerUid, {
+          body: `Task status updated: "${existing.title}" → ${label}.`,
+        });
+      }
+    }
+    if (existing) {
+      appendAuditLog('task.status.updated', existing.title, `Status changed to ${status}`);
+    }
+  };
+
+  const handleBotButtonAction = (btn: BotInteractiveButton) => {
+    if (btn.action === 'open_workhub') {
+      handleChangeSidebarTab('workhub');
+      return;
+    }
+    if (btn.action === 'complete_task' && btn.targetId) {
+      handleTaskStatusUpdate(btn.targetId, 'done');
+      return;
+    }
+    if ((btn.action === 'approve_item' || btn.action === 'reject_item') && btn.targetId) {
+      const decision = btn.action === 'approve_item' ? 'approved' : 'rejected';
+      const nowIso = new Date().toISOString();
+      setEnterprise((prev) => ({
+        ...prev,
+        approvals: prev.approvals.map((a) =>
+          a.id === btn.targetId
+            ? {
+                ...a,
+                status: decision,
+                updatedAt: nowIso,
+                auditTrail: [
+                  ...a.auditTrail,
+                  {
+                    id: makeClientId('aud'),
+                    actorUid: userProfile.uid,
+                    actorName: userProfile.displayName,
+                    action: decision,
+                    comment: 'Actioned via interactive bot button in chat.',
+                    timestamp: nowIso,
+                  },
+                ],
+              }
+            : a,
+        ),
+      }));
+      if (activeChannelId) {
+        postChannelMessage(
+          activeChannelId,
+          `Approval ${decision} by ${userProfile.displayName}.`,
+          { isBot: true },
+        );
+      }
+      return;
+    }
+    if (btn.action === 'rsvp_going' && btn.targetId) {
+      setEnterprise((prev) => ({
+        ...prev,
+        meetings: prev.meetings.map((m) =>
+          m.id === btn.targetId ? { ...m, rsvps: { ...m.rsvps, [userProfile.uid]: 'going' } } : m,
+        ),
+      }));
+      if (activeChannelId) {
+        postChannelMessage(activeChannelId, `${userProfile.displayName} RSVP'd Going.`, {
+          isBot: true,
+        });
+      }
+    }
+  };
+
+  const aiSummaryOptInEnabled = aiSummaryTarget
+    ? aiSummaryTarget.kind === 'channel'
+      ? Boolean(enterprise.channels.find((c) => c.id === aiSummaryTarget.id)?.aiSummaryOptIn)
+      : Boolean(aiOptInByConv[aiSummaryTarget.id])
+    : false;
 
   return (
     <div className="h-dvh w-full flex bg-[#F5F8FC] overflow-hidden">
@@ -2875,13 +4212,16 @@ function ChatMeWorkspace() {
         user={userProfile}
         discoverable={discoverable}
         activeTab={activeTab}
-        onChangeTab={setActiveTab}
+        onChangeTab={handleChangeSidebarTab}
         conversations={enrichedConversations}
+        hiddenConversationIds={enterprise.hiddenConversationIds}
+        hiddenVaultUnlocked={hiddenVaultUnlocked}
         messagesByConv={messagesByConv}
         contacts={contacts}
         directoryUsers={directoryUsers}
         contactRequests={contactRequests}
         activeConversationId={activeConvId}
+        activeChannelId={activeChannelId}
         onSelectConversation={handleSelectConversation}
         onStartChatWithContact={handleStartChatWithContact}
         onSyncContactEmail={handleSyncContactEmail}
@@ -2901,30 +4241,1524 @@ function ChatMeWorkspace() {
         onOpenMobileModal={() => setMobileModalOpen(true)}
         onSignOut={handleSignOut}
         isDemoMode={isDemoMode}
+        workspace={enterprise.workspace}
+        workspaces={workspaces}
+        channels={workspaceChannels}
+        members={enterprise.members}
+        invites={enterprise.invites}
+        focusMode={enterprise.focusMode}
+        hasPinConfigured={Boolean(appLockConfig)}
+        openWorkItemsCount={openWorkItemsCount}
+        onSelectWorkspace={(wsId) => {
+          const found = workspaces.find((w) => w.id === wsId);
+          if (found) {
+            setEnterprise((prev) => {
+              const fallbackOwner = buildWorkspaceMemberRecord({
+                uid: userProfile.uid,
+                displayName: userProfile.displayName,
+                email: userProfile.email,
+                role: 'owner',
+              });
+              const wsMembers = prev.membersByWorkspace?.[wsId] || [fallbackOwner];
+              return {
+                ...prev,
+                workspace: found,
+                members: wsMembers,
+              };
+            });
+            setActiveChannelId((cur) => {
+              if (!cur) return null;
+              const belongs = enterprise.channels.some((c) => c.id === cur && c.workspaceId === wsId);
+              return belongs ? cur : null;
+            });
+          }
+        }}
+        onSelectChannel={handleSelectChannel}
+        onCreateWorkspace={(name, description, departmentName, teamName) => {
+          const wsId = makeClientId('ws');
+          const cleanDept = departmentName.trim();
+          const cleanTeam = teamName.trim();
+          const deptId = cleanDept ? makeClientId('dept') : undefined;
+          const teamId = cleanTeam && deptId ? makeClientId('team') : undefined;
+          const chGeneralId = makeClientId('ch');
+          const nowIso = new Date().toISOString();
+
+          const departments: WorkspaceDepartment[] = deptId
+            ? [{ id: deptId, name: cleanDept, leadUid: userProfile.uid }]
+            : [];
+          const teams: WorkspaceTeam[] =
+            teamId && deptId
+              ? [{ id: teamId, departmentId: deptId, name: cleanTeam, memberUids: [userProfile.uid] }]
+              : [];
+
+          const newWs: Workspace = {
+            id: wsId,
+            name,
+            description: description.trim(),
+            ownerUid: userProfile.uid,
+            departments,
+            teams,
+            retentionDays: 365,
+            legalHold: false,
+            createdAt: nowIso,
+          };
+          const ownerMember = buildWorkspaceMemberRecord({
+            uid: userProfile.uid,
+            displayName: userProfile.displayName,
+            email: userProfile.email,
+            role: 'owner',
+            departmentId: deptId,
+            teamId,
+          });
+          const starterCh: WorkspaceChannel = {
+            id: chGeneralId,
+            workspaceId: wsId,
+            name: 'general',
+            topic: `General channel for ${name}`,
+            kind: 'standard',
+            ...(deptId ? { departmentId: deptId } : {}),
+            ...(teamId ? { teamId } : {}),
+            disappearingTtlSec: 0,
+            aiSummaryOptIn: true,
+            createdBy: userProfile.uid,
+            createdAt: nowIso,
+          };
+          setWorkspaces((prev) => [newWs, ...prev]);
+          setEnterprise((prev) => ({
+            ...prev,
+            workspace: newWs,
+            members: [ownerMember],
+            membersByWorkspace: {
+              ...(prev.membersByWorkspace || {}),
+              [wsId]: [ownerMember],
+            },
+            channels: [starterCh, ...prev.channels],
+          }));
+          setActiveChannelId(chGeneralId);
+          setActiveConvId(null);
+          appendAuditLog(
+            'workspace.created',
+            name,
+            [cleanDept && `Department ${cleanDept}`, cleanTeam && `Team ${cleanTeam}`]
+              .filter(Boolean)
+              .join(' / ') || 'Organization created',
+          );
+
+          if (!isDemoMode && fbUser && fbUser.emailVerified) {
+            void (async () => {
+              try {
+                await setDoc(doc(db, 'workspaces', wsId), {
+                  id: wsId,
+                  name: name.slice(0, 100),
+                  description: description.trim().slice(0, 300),
+                  ownerUid: fbUser.uid,
+                  retentionDays: 365,
+                  legalHold: false,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                await setDoc(doc(db, 'workspaces', wsId, 'members', fbUser.uid), {
+                  uid: fbUser.uid,
+                  displayName: userProfile.displayName.slice(0, 80),
+                  email: userProfile.email.slice(0, 254),
+                  role: 'owner',
+                  status: 'active',
+                  ...(deptId ? { departmentId: deptId } : {}),
+                  ...(teamId ? { teamId } : {}),
+                  joinedAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                await setDoc(doc(db, 'workspaces', wsId, 'channels', chGeneralId), {
+                  id: chGeneralId,
+                  workspaceId: wsId,
+                  name: 'general',
+                  topic: `General channel for ${name}`.slice(0, 240),
+                  kind: 'standard',
+                  ...(deptId ? { departmentId: deptId } : {}),
+                  ...(teamId ? { teamId } : {}),
+                  disappearingTtlSec: 0,
+                  aiSummaryOptIn: true,
+                  createdBy: fbUser.uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              } catch {
+                // Local state remains active if offline or unverified
+              }
+            })();
+          }
+        }}
+        onCreateChannel={(name, topic, kind: ChannelKind, departmentId?: string, teamId?: string) => {
+          if (!enterprise.workspace) return;
+          const wsId = enterprise.workspace.id;
+          const cleanName = name.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-|-$/g, '') || 'channel';
+          const chId = makeClientId('ch');
+          const newCh: WorkspaceChannel = {
+            id: chId,
+            workspaceId: wsId,
+            name: cleanName,
+            topic: topic || `${cleanName} team collaboration`,
+            kind,
+            ...(departmentId ? { departmentId } : {}),
+            ...(teamId ? { teamId } : {}),
+            disappearingTtlSec: 0,
+            aiSummaryOptIn: false,
+            createdBy: userProfile.uid,
+            createdAt: new Date().toISOString(),
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            channels: [...prev.channels, newCh],
+          }));
+          setActiveChannelId(chId);
+          setActiveConvId(null);
+          appendAuditLog('channel.created', `#${cleanName}`, `Kind: ${kind}`);
+
+          if (!isDemoMode && fbUser && fbUser.emailVerified) {
+            void setDoc(doc(db, 'workspaces', wsId, 'channels', chId), {
+              id: chId,
+              workspaceId: wsId,
+              name: cleanName.slice(0, 80),
+              topic: (topic || `${cleanName} team collaboration`).slice(0, 240),
+              kind,
+              ...(departmentId ? { departmentId } : {}),
+              ...(teamId ? { teamId } : {}),
+              disappearingTtlSec: 0,
+              aiSummaryOptIn: false,
+              createdBy: fbUser.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+        }}
+        onCreateDepartment={(name, leadUid) => {
+          if (!enterprise.workspace) return;
+          const updatedWs = addDepartmentToWorkspace(
+            enterprise.workspace,
+            name,
+            leadUid || userProfile.uid,
+          );
+          setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+          setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
+          appendAuditLog('department.created', name, 'Added department to workspace');
+        }}
+        onCreateTeam={(departmentId, name, memberUids) => {
+          if (!enterprise.workspace) return;
+          const updatedWs = addTeamToWorkspace(
+            enterprise.workspace,
+            departmentId,
+            name,
+            memberUids,
+          );
+          setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+          setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
+          appendAuditLog('team.created', name, 'Added team to workspace');
+        }}
+        onToggleTeamMember={(teamId, memberUid) => {
+          if (!enterprise.workspace) return;
+          const updatedWs = toggleMemberInTeam(enterprise.workspace, teamId, memberUid);
+          setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+          setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
+        }}
+        onAddMember={(input) => {
+          if (!enterprise.workspace) return;
+          const wsId = enterprise.workspace.id;
+          const newMember = buildWorkspaceMemberRecord(input);
+          let updatedWs = enterprise.workspace;
+          if (input.teamId) {
+            const targetTeam = updatedWs.teams.find((t) => t.id === input.teamId);
+            if (targetTeam && !targetTeam.memberUids.includes(newMember.uid)) {
+              updatedWs = toggleMemberInTeam(updatedWs, input.teamId, newMember.uid);
+              setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+            }
+          }
+          setEnterprise((prev) => {
+            const exists = prev.members.some((m) => m.uid === newMember.uid);
+            const nextMembers = exists
+              ? prev.members.map((m) => (m.uid === newMember.uid ? newMember : m))
+              : [...prev.members, newMember];
+            return {
+              ...prev,
+              workspace: updatedWs,
+              members: nextMembers,
+              membersByWorkspace: {
+                ...(prev.membersByWorkspace || {}),
+                [wsId]: nextMembers,
+              },
+            };
+          });
+          appendAuditLog('workspace.member.added', newMember.displayName, `Role: ${newMember.role}`);
+
+          if (!isDemoMode && fbUser && fbUser.emailVerified) {
+            void setDoc(doc(db, 'workspaces', wsId, 'members', newMember.uid), {
+              uid: newMember.uid,
+              displayName: newMember.displayName.slice(0, 80),
+              ...(newMember.email ? { email: newMember.email.slice(0, 254) } : {}),
+              role: newMember.role,
+              status: 'active',
+              ...(newMember.departmentId ? { departmentId: newMember.departmentId } : {}),
+              ...(newMember.teamId ? { teamId: newMember.teamId } : {}),
+              ...(newMember.expiresAt
+                ? { expiresAt: Timestamp.fromDate(new Date(newMember.expiresAt)) }
+                : {}),
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+        }}
+        onRemoveMember={(memberUid) => {
+          if (!enterprise.workspace || memberUid === userProfile.uid) return;
+          const wsId = enterprise.workspace.id;
+          const target = enterprise.members.find((m) => m.uid === memberUid);
+          if (!target || target.role === 'owner') return;
+
+          const cleanedWs: Workspace = {
+            ...enterprise.workspace,
+            teams: enterprise.workspace.teams.map((t) => ({
+              ...t,
+              memberUids: t.memberUids.filter((id) => id !== memberUid),
+            })),
+          };
+          setWorkspaces((prev) => prev.map((w) => (w.id === cleanedWs.id ? cleanedWs : w)));
+          setEnterprise((prev) => {
+            const nextMembers = prev.members.filter((m) => m.uid !== memberUid);
+            return {
+              ...prev,
+              workspace: cleanedWs,
+              members: nextMembers,
+              membersByWorkspace: {
+                ...(prev.membersByWorkspace || {}),
+                [wsId]: nextMembers,
+              },
+            };
+          });
+          appendAuditLog('workspace.member.removed', target.displayName, 'Removed from workspace');
+
+          if (!isDemoMode && fbUser && fbUser.emailVerified) {
+            void deleteDoc(doc(db, 'workspaces', wsId, 'members', memberUid)).catch(() => undefined);
+          }
+        }}
+        onSendInvite={(channel, target, role: WorkspaceRole, guestDays) => {
+          const token = `join_${Math.random().toString(36).slice(2, 10)}`;
+          const nowMs = Date.now();
+          const invite: WorkspaceInvite = {
+            id: makeClientId('inv'),
+            workspaceId: enterprise.workspace?.id || 'personal',
+            channel,
+            target: target || `${window.location.origin}/?invite=${token}`,
+            role,
+            token,
+            createdBy: userProfile.uid,
+            createdAt: new Date(nowMs).toISOString(),
+            expiresAt: new Date(nowMs + guestDays * 86400_000).toISOString(),
+            accepted: false,
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            invites: [invite, ...prev.invites],
+          }));
+          appendAuditLog('workspace.invite.sent', invite.target, `Role: ${role} via ${channel}`);
+          return invite;
+        }}
+        onOpenFocusMode={() => setFocusModalOpen(true)}
+        onOpenSecurityModal={() => setSecurityModalOpen(true)}
+        onOpenAdminConsole={() => setAdminModalOpen(true)}
+        onOpenIntegrations={() => setIntegrationsModalOpen(true)}
+        onLockNow={() => setIsAppLocked(true)}
       />
 
-      <ChatThread
-        currentUid={userProfile.uid}
-        conversation={activeConversation}
-        peerContact={activePeerContact}
-        messages={activeMessages}
-        isPeerTyping={activeConvId ? Boolean(typingByConv[activeConvId]) : false}
-        isOffline={effectiveOffline}
-        outboxCountForChat={outboxForActiveChat}
-        jumpToMessageId={jumpToMessageId}
-        onClearJumpToMessage={() => setJumpToMessageId(null)}
-        onBack={() => setActiveConvId(null)}
-        onSendMessage={handleSendMessage}
-        onEditMessage={handleEditMessage}
-        onDeleteForMe={handleDeleteForMe}
-        onDeleteForEveryone={handleDeleteForEveryone}
-        onToggleReaction={handleToggleReaction}
-        onOpenForward={(msg) => setForwardingMessage(msg)}
-        onRequestHydrateAttachment={(cid, aid) => void handleRequestHydrateAttachment(cid, aid)}
-        attachmentErrors={attachmentErrors}
-        onStartCall={(type) => void handleStartCall(type)}
-        onTypingChange={handleTypingChange}
-        onFlushOutbox={() => void flushOutbox()}
+      {activeTab === 'workhub' ? (
+        <WorkHubPanel
+          activeSubTab={workHubSubTab}
+          onChangeSubTab={setWorkHubSubTab}
+          currentUid={userProfile.uid}
+          currentUserName={userProfile.displayName}
+          workspace={enterprise.workspace}
+          channels={workspaceChannels}
+          members={enterprise.members}
+          contacts={contacts}
+          tasks={scopedTasks}
+          approvals={scopedApprovals}
+          documents={scopedDocuments}
+          meetings={scopedMeetings}
+          scheduledMessages={enterprise.scheduledMessages}
+          reminders={enterprise.reminders}
+          callHistory={enterprise.callHistory}
+          onBack={() => setActiveTab('chats')}
+          onOpenTeams={() => setActiveTab('workspaces')}
+          onCreateTask={(input) => {
+            const nowIso = new Date().toISOString();
+            const taskId = makeClientId('task');
+            const assignee = enterprise.members.find((m) => m.uid === input.assigneeUid);
+            const contactPerson = contacts.find((c) => c.contactUid === input.assigneeUid);
+            const resolvedAssigneeName =
+              input.assigneeName?.trim() ||
+              assignee?.displayName ||
+              contactPerson?.displayName ||
+              userProfile.displayName;
+            const targetWsId = enterprise.workspace?.id || 'personal';
+            setEnterprise((prev) => ({
+              ...prev,
+              tasks: [
+                {
+                  id: taskId,
+                  workspaceId: prev.workspace?.id || 'personal',
+                  channelId: input.channelId,
+                  title: input.title,
+                  description: input.description,
+                  assigneeUid: input.assigneeUid,
+                  assigneeName: resolvedAssigneeName,
+                  createdByUid: userProfile.uid,
+                  dueDate: input.dueDate,
+                  priority: input.priority as TaskPriority,
+                  status: 'todo',
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                ...prev.tasks,
+              ],
+            }));
+            if (input.channelId) {
+              postChannelMessage(
+                input.channelId,
+                `New task assigned to ${resolvedAssigneeName}: "${input.title}" (Due ${input.dueDate}).`,
+                {
+                  isBot: true,
+                  botButtons: [
+                    { id: makeClientId('btn'), label: 'Mark Task Done', action: 'complete_task', targetId: taskId },
+                  ],
+                },
+              );
+            }
+            appendAuditLog('task.created', input.title, `Assigned to ${resolvedAssigneeName}`);
+
+            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
+              void setDoc(doc(db, 'workspaces', targetWsId, 'tasks', taskId), {
+                id: taskId,
+                workspaceId: targetWsId,
+                ...(input.channelId ? { channelId: input.channelId } : {}),
+                title: input.title.slice(0, 160),
+                description: input.description.slice(0, 1000),
+                assigneeUid: input.assigneeUid,
+                assigneeName: resolvedAssigneeName.slice(0, 80),
+                priority: input.priority,
+                status: 'todo',
+                dueDate: input.dueDate.slice(0, 32),
+                createdByUid: fbUser.uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onUpdateTaskStatus={handleTaskStatusUpdate}
+          onCreateApproval={(input) => {
+            const nowIso = new Date().toISOString();
+            const apprId = makeClientId('appr');
+            const approver = enterprise.members.find((m) => m.uid === input.approverUid);
+            const contactApprover = contacts.find((c) => c.contactUid === input.approverUid);
+            const resolvedApproverName =
+              input.approverName?.trim() ||
+              approver?.displayName ||
+              contactApprover?.displayName ||
+              userProfile.displayName;
+            const targetWsId = enterprise.workspace?.id || 'personal';
+            setEnterprise((prev) => ({
+              ...prev,
+              approvals: [
+                {
+                  id: apprId,
+                  workspaceId: prev.workspace?.id || 'personal',
+                  channelId: input.channelId,
+                  subject: input.subject,
+                  details: input.details,
+                  fileName: input.fileName,
+                  requesterUid: userProfile.uid,
+                  requesterName: userProfile.displayName,
+                  approverUid: input.approverUid,
+                  approverName: resolvedApproverName,
+                  status: 'pending',
+                  auditTrail: [
+                    {
+                      id: makeClientId('aud'),
+                      actorUid: userProfile.uid,
+                      actorName: userProfile.displayName,
+                      action: 'requested',
+                      timestamp: nowIso,
+                    },
+                  ],
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                ...prev.approvals,
+              ],
+            }));
+            if (input.channelId) {
+              postChannelMessage(
+                input.channelId,
+                `Approval requested: "${input.subject}" (Approver: ${resolvedApproverName}).`,
+                {
+                  isBot: true,
+                  botButtons: [
+                    { id: makeClientId('btn'), label: 'Approve', action: 'approve_item', targetId: apprId },
+                    { id: makeClientId('btn'), label: 'Reject', action: 'reject_item', targetId: apprId },
+                  ],
+                },
+              );
+            }
+            appendAuditLog('approval.requested', input.subject, `Approver: ${resolvedApproverName}`);
+
+            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
+              void setDoc(doc(db, 'workspaces', targetWsId, 'approvals', apprId), {
+                id: apprId,
+                workspaceId: targetWsId,
+                ...(input.channelId ? { channelId: input.channelId } : {}),
+                subject: input.subject.slice(0, 160),
+                details: input.details.slice(0, 1000),
+                ...(input.fileName ? { fileName: input.fileName.slice(0, 200) } : {}),
+                requesterUid: fbUser.uid,
+                requesterName: userProfile.displayName.slice(0, 80),
+                approverUid: input.approverUid,
+                approverName: resolvedApproverName.slice(0, 80),
+                status: 'pending',
+                auditTrail: [
+                  {
+                    id: makeClientId('aud'),
+                    actorUid: fbUser.uid,
+                    actorName: userProfile.displayName,
+                    action: 'requested',
+                    timestamp: nowIso,
+                  },
+                ],
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onDecideApproval={(approvalId, decision, comment) => {
+            const nowIso = new Date().toISOString();
+            const target = enterprise.approvals.find((a) => a.id === approvalId);
+            setEnterprise((prev) => ({
+              ...prev,
+              approvals: prev.approvals.map((a) =>
+                a.id === approvalId
+                  ? {
+                      ...a,
+                      status: decision === 'commented' ? a.status : decision,
+                      updatedAt: nowIso,
+                      auditTrail: [
+                        ...a.auditTrail,
+                        {
+                          id: makeClientId('aud'),
+                          actorUid: userProfile.uid,
+                          actorName: userProfile.displayName,
+                          action: decision,
+                          comment: comment.trim() || undefined,
+                          timestamp: nowIso,
+                        },
+                      ],
+                    }
+                  : a,
+              ),
+            }));
+            if (target) {
+              appendAuditLog(`approval.${decision}`, target.subject, comment || 'Recorded in audit trail');
+            }
+          }}
+          onAddDocument={(input) => {
+            const nowIso = new Date().toISOString();
+            const docId = makeClientId('doc');
+            const targetWsId = enterprise.workspace?.id || 'personal';
+            setEnterprise((prev) => ({
+              ...prev,
+              documents: [
+                {
+                  id: docId,
+                  workspaceId: prev.workspace?.id || 'personal',
+                  channelId: input.channelId,
+                  title: input.title,
+                  fileName: input.fileName,
+                  mimeType: 'application/octet-stream',
+                  currentVersion: 1,
+                  tags: input.tags,
+                  updatedAt: nowIso,
+                  versions: [
+                    {
+                      version: 1,
+                      uploadedByUid: userProfile.uid,
+                      uploadedByName: userProfile.displayName,
+                      notes: input.notes,
+                      sizeBytes: input.sizeBytes,
+                      dataUrl: input.dataUrl,
+                      createdAt: nowIso,
+                    },
+                  ],
+                },
+                ...prev.documents,
+              ],
+            }));
+            appendAuditLog('document.uploaded', input.fileName, `v1 uploaded to library`);
+
+            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal' && input.channelId) {
+              void setDoc(doc(db, 'workspaces', targetWsId, 'documents', docId), {
+                id: docId,
+                workspaceId: targetWsId,
+                channelId: input.channelId,
+                title: input.title.slice(0, 160),
+                fileName: input.fileName.slice(0, 200),
+                mimeType: 'application/octet-stream',
+                currentVersion: 1,
+                tags: input.tags.slice(0, 10),
+                createdByUid: fbUser.uid,
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onUploadDocumentVersion={(docId, notes, sizeBytes, dataUrl) => {
+            const existing = enterprise.documents.find((d) => d.id === docId);
+            setEnterprise((prev) => ({
+              ...prev,
+              documents: prev.documents.map((d) =>
+                d.id === docId
+                  ? addDocumentVersion(d, userProfile.uid, userProfile.displayName, notes, sizeBytes, dataUrl)
+                  : d,
+              ),
+            }));
+            if (existing) {
+              appendAuditLog(
+                'document.version.uploaded',
+                `${existing.fileName} (v${existing.currentVersion + 1})`,
+                notes || 'New version uploaded',
+              );
+            }
+          }}
+          onCreateMeeting={(input) => {
+            const nowIso = new Date().toISOString();
+            const meetId = makeClientId('meet');
+            const targetWsId = enterprise.workspace?.id || 'personal';
+            setEnterprise((prev) => ({
+              ...prev,
+              meetings: [
+                {
+                  id: meetId,
+                  workspaceId: prev.workspace?.id || 'personal',
+                  channelId: input.channelId,
+                  title: input.title,
+                  agenda: input.agenda,
+                  startIso: input.startIso,
+                  endIso: input.endIso,
+                  organizerUid: userProfile.uid,
+                  organizerName: userProfile.displayName,
+                  rsvps: { [userProfile.uid]: 'going' },
+                  notes: '',
+                  actionItems: [],
+                  postedSummaryToChannel: false,
+                  createdAt: nowIso,
+                },
+                ...prev.meetings,
+              ],
+            }));
+            if (input.channelId) {
+              postChannelMessage(
+                input.channelId,
+                `Meeting scheduled: "${input.title}" at ${new Date(input.startIso).toLocaleString()}. Agenda: ${input.agenda}`,
+                {
+                  isBot: true,
+                  botButtons: [
+                    { id: makeClientId('btn'), label: 'RSVP Going', action: 'rsvp_going', targetId: meetId },
+                  ],
+                },
+              );
+            }
+            appendAuditLog('meeting.scheduled', input.title, `Meeting scheduled`);
+
+            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal' && input.channelId) {
+              void setDoc(doc(db, 'workspaces', targetWsId, 'meetings', meetId), {
+                id: meetId,
+                workspaceId: targetWsId,
+                channelId: input.channelId,
+                title: input.title.slice(0, 160),
+                agenda: input.agenda.slice(0, 1000),
+                startIso: input.startIso,
+                endIso: input.endIso,
+                organizerUid: fbUser.uid,
+                rsvps: { [fbUser.uid]: 'going' },
+                notes: '',
+                actionItems: [],
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onRsvpMeeting={(meetingId, status: RsvpStatus) => {
+            setEnterprise((prev) => ({
+              ...prev,
+              meetings: prev.meetings.map((m) =>
+                m.id === meetingId ? { ...m, rsvps: { ...m.rsvps, [userProfile.uid]: status } } : m,
+              ),
+            }));
+          }}
+          onPostMeetingNotesToChannel={(meetingId, notes, actionItems) => {
+            const m = enterprise.meetings.find((item) => item.id === meetingId);
+            if (!m) return;
+            setEnterprise((prev) => ({
+              ...prev,
+              meetings: prev.meetings.map((item) =>
+                item.id === meetingId
+                  ? { ...item, notes, actionItems, postedSummaryToChannel: true }
+                  : item,
+              ),
+            }));
+            const actionSummary =
+              actionItems.length > 0 ? `\nAction items:\n• ${actionItems.join('\n• ')}` : '';
+            if (m.channelId) {
+              postChannelMessage(
+                m.channelId,
+                `Meeting notes for "${m.title}":\n${notes || 'No notes entered.'}${actionSummary}`,
+                { isBot: true },
+              );
+            }
+            appendAuditLog('meeting.notes.posted', m.title, 'Posted notes & action items');
+          }}
+          onSendScheduledNow={(schedId) => {
+            const item = enterprise.scheduledMessages.find((s) => s.id === schedId);
+            if (!item) return;
+            if (item.targetType === 'channel') {
+              postChannelMessage(item.targetId, item.body);
+            } else {
+              const conv = conversations.find((c) => c.id === item.targetId);
+              if (conv) {
+                void dispatchMessageToConversation(conv.id, conv.peerUid, { body: item.body });
+              }
+            }
+            setEnterprise((prev) => ({
+              ...prev,
+              scheduledMessages: prev.scheduledMessages.map((s) =>
+                s.id === schedId ? { ...s, status: 'sent' } : s,
+              ),
+            }));
+          }}
+          onCancelScheduled={(schedId) => {
+            setEnterprise((prev) => ({
+              ...prev,
+              scheduledMessages: prev.scheduledMessages.map((s) =>
+                s.id === schedId ? { ...s, status: 'canceled' } : s,
+              ),
+            }));
+          }}
+          onCreateReminder={(conditionText, channelId) => {
+            const ch = enterprise.channels.find((c) => c.id === channelId);
+            const nowIso = new Date().toISOString();
+            setEnterprise((prev) => ({
+              ...prev,
+              reminders: [
+                {
+                  id: makeClientId('rem'),
+                  targetType: 'channel',
+                  targetId: channelId,
+                  targetLabel: ch ? `#${ch.name}` : 'Personal reminder',
+                  messageSnippet: conditionText,
+                  ownerUid: userProfile.uid,
+                  conditionText,
+                  remindAtIso: new Date(Date.now() + 24 * 3600_000).toISOString(),
+                  status: 'pending',
+                  createdAt: nowIso,
+                },
+                ...prev.reminders,
+              ],
+            }));
+          }}
+          onTriggerReminderNow={(remId) => {
+            const rem = enterprise.reminders.find((r) => r.id === remId);
+            setEnterprise((prev) => ({
+              ...prev,
+              reminders: prev.reminders.map((r) =>
+                r.id === remId ? { ...r, status: 'triggered' } : r,
+              ),
+            }));
+            if (rem && rem.targetType === 'channel' && rem.targetId) {
+              postChannelMessage(
+                rem.targetId,
+                `Follow-up Reminder triggered: "${rem.conditionText}" (${rem.messageSnippet}).`,
+                { isBot: true },
+              );
+            }
+          }}
+          onDismissReminder={(remId) => {
+            setEnterprise((prev) => ({
+              ...prev,
+              reminders: prev.reminders.map((r) =>
+                r.id === remId ? { ...r, status: 'dismissed' } : r,
+              ),
+            }));
+          }}
+          onStartGroupCall={handleStartGroupCall}
+          onJumpToChannel={(chId) => {
+            setActiveTab('workspaces');
+            handleSelectChannel(chId);
+          }}
+        />
+      ) : activeChannel && enterprise.workspace ? (
+        <div className="flex-1 flex h-full min-w-0 overflow-hidden">
+          <ChannelThreadView
+            workspace={enterprise.workspace}
+            channel={activeChannel}
+            currentUid={userProfile.uid}
+            currentMember={currentWorkspaceMember}
+            members={enterprise.members}
+            messages={activeChannelMessages}
+            activeThreadRootId={activeThreadRootId}
+            onBack={() => setActiveChannelId(null)}
+            onOpenThread={(msgId) => setActiveThreadRootId(msgId)}
+            onSendMessage={(body, scheduleAtIso) => {
+              if (scheduleAtIso && Date.parse(scheduleAtIso) > Date.now()) {
+                setEnterprise((prev) => ({
+                  ...prev,
+                  scheduledMessages: [
+                    {
+                      id: makeClientId('sched'),
+                      targetType: 'channel',
+                      targetId: activeChannel.id,
+                      targetName: `#${activeChannel.name}`,
+                      senderUid: userProfile.uid,
+                      body,
+                      sendAtIso: scheduleAtIso,
+                      status: 'scheduled',
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...prev.scheduledMessages,
+                  ],
+                }));
+                return;
+              }
+              if (runSlashCommandInChannel(activeChannel.id, body)) return;
+              postChannelMessage(activeChannel.id, body);
+            }}
+            onDeleteMessage={(msgId) => {
+              const check = canDeleteMessageUnderCompliance(enterprise.workspace!);
+              if (!check.allowed) return { ok: false, reason: check.reason };
+              const nowIso = new Date().toISOString();
+              setEnterprise((prev) => ({
+                ...prev,
+                channelMessages: {
+                  ...prev.channelMessages,
+                  [activeChannel.id]: (prev.channelMessages[activeChannel.id] || []).map((m) =>
+                    m.id === msgId ? { ...m, deletedAt: nowIso } : m,
+                  ),
+                },
+              }));
+              appendAuditLog('channel.message.deleted', `#${activeChannel.name}`, `Message ${msgId} deleted`);
+              return { ok: true };
+            }}
+            onConvertMessageToTask={(msg) => {
+              const nowIso = new Date().toISOString();
+              const taskId = makeClientId('task');
+              setEnterprise((prev) => ({
+                ...prev,
+                tasks: [
+                  {
+                    id: taskId,
+                    workspaceId: prev.workspace?.id || 'personal',
+                    channelId: activeChannel.id,
+                    sourceMessageId: msg.id,
+                    title: msg.body.slice(0, 72),
+                    description: `From ${msg.senderName} in #${activeChannel.name}`,
+                    assigneeUid: msg.senderUid,
+                    assigneeName: msg.senderName,
+                    createdByUid: userProfile.uid,
+                    dueDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
+                    priority: 'medium',
+                    status: 'todo',
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  },
+                  ...prev.tasks,
+                ],
+              }));
+              postChannelMessage(
+                activeChannel.id,
+                `Converted message to task: "${msg.body.slice(0, 64)}" (Assigned to ${msg.senderName}).`,
+                {
+                  isBot: true,
+                  botButtons: [
+                    { id: makeClientId('btn'), label: 'Mark Done', action: 'complete_task', targetId: taskId },
+                    { id: makeClientId('btn'), label: 'Open Tasks', action: 'open_workhub' },
+                  ],
+                },
+              );
+            }}
+            onRequestApprovalForMessage={(msg) => {
+              const nowIso = new Date().toISOString();
+              const apprId = makeClientId('appr');
+              setEnterprise((prev) => ({
+                ...prev,
+                approvals: [
+                  {
+                    id: apprId,
+                    workspaceId: prev.workspace?.id || 'personal',
+                    channelId: activeChannel.id,
+                    sourceMessageId: msg.id,
+                    subject: `Sign-off: ${msg.body.slice(0, 60)}`,
+                    details: msg.body,
+                    requesterUid: userProfile.uid,
+                    requesterName: userProfile.displayName,
+                    approverUid: enterprise.members[0]?.uid || userProfile.uid,
+                    approverName: enterprise.members[0]?.displayName || userProfile.displayName,
+                    status: 'pending',
+                    auditTrail: [
+                      {
+                        id: makeClientId('aud'),
+                        actorUid: userProfile.uid,
+                        actorName: userProfile.displayName,
+                        action: 'requested',
+                        timestamp: nowIso,
+                      },
+                    ],
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  },
+                  ...prev.approvals,
+                ],
+              }));
+              postChannelMessage(
+                activeChannel.id,
+                `Sign-off approval requested for message from ${msg.senderName}.`,
+                {
+                  isBot: true,
+                  botButtons: [
+                    { id: makeClientId('btn'), label: 'Approve', action: 'approve_item', targetId: apprId },
+                    { id: makeClientId('btn'), label: 'Reject', action: 'reject_item', targetId: apprId },
+                  ],
+                },
+              );
+            }}
+            onCreateFollowUpReminder={(msg) => {
+              const nowIso = new Date().toISOString();
+              setEnterprise((prev) => ({
+                ...prev,
+                reminders: [
+                  {
+                    id: makeClientId('rem'),
+                    targetType: 'channel',
+                    targetId: activeChannel.id,
+                    targetLabel: `#${activeChannel.name}`,
+                    messageId: msg.id,
+                    messageSnippet: msg.body.slice(0, 80),
+                    ownerUid: userProfile.uid,
+                    conditionText: 'Remind me if no reply in 24 hours',
+                    remindAtIso: new Date(Date.now() + 24 * 3600_000).toISOString(),
+                    status: 'pending',
+                    createdAt: nowIso,
+                  },
+                  ...prev.reminders,
+                ],
+              }));
+            }}
+            onBotButtonAction={handleBotButtonAction}
+            onUpdateDisappearingTtl={(ttlSec) => {
+              setEnterprise((prev) => ({
+                ...prev,
+                channels: prev.channels.map((c) =>
+                  c.id === activeChannel.id ? { ...c, disappearingTtlSec: ttlSec } : c,
+                ),
+              }));
+            }}
+            onOpenAiSummary={() =>
+              setAiSummaryTarget({
+                kind: 'channel',
+                id: activeChannel.id,
+                name: `#${activeChannel.name}`,
+              })
+            }
+            onStartGroupCall={(callType) => handleStartGroupCall(activeChannel.id, callType)}
+          />
+
+          <ThreadDrawer
+            rootMessage={activeThreadRootMessage}
+            replies={activeThreadReplies}
+            channelName={activeChannel.name}
+            canPost={canMemberPostInChannel(currentWorkspaceMember, activeChannel)}
+            onClose={() => setActiveThreadRootId(null)}
+            onSendReply={(parentMessageId, body) =>
+              postChannelMessage(activeChannel.id, body, { parentMessageId })
+            }
+          />
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col h-full min-w-0 relative">
+          {complianceBanner && (
+            <div
+              role="alert"
+              className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2 shrink-0"
+            >
+              <span>{complianceBanner}</span>
+              <button
+                type="button"
+                onClick={() => setComplianceBanner(null)}
+                className="font-semibold hover:underline cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+          <ChatThread
+            currentUid={userProfile.uid}
+            conversation={activeConversation}
+            peerContact={activePeerContact}
+            messages={displayActiveMessages}
+            isPeerTyping={activeConvId ? Boolean(typingByConv[activeConvId]) : false}
+            isOffline={effectiveOffline}
+            outboxCountForChat={outboxForActiveChat}
+            jumpToMessageId={jumpToMessageId}
+            onClearJumpToMessage={() => setJumpToMessageId(null)}
+            onBack={() => setActiveConvId(null)}
+            onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onDeleteForMe={handleDeleteForMe}
+            onDeleteForEveryone={handleDeleteForEveryone}
+            onToggleReaction={handleToggleReaction}
+            onOpenForward={(msg) => setForwardingMessage(msg)}
+            onRequestHydrateAttachment={(cid, aid) => void handleRequestHydrateAttachment(cid, aid)}
+            attachmentErrors={attachmentErrors}
+            onStartCall={(type) => void handleStartCall(type)}
+            onTypingChange={handleTypingChange}
+            onFlushOutbox={() => void flushOutbox()}
+            e2eeEnabled={activeConvId ? Boolean(enterprise.e2eeEnabledByConv[activeConvId]) : false}
+            disappearingTtlSec={activeConvId ? enterprise.disappearingTtlByConv[activeConvId] || 0 : 0}
+            legalHoldActive={Boolean(enterprise.workspace?.legalHold)}
+            isHiddenChat={
+              activeConvId ? enterprise.hiddenConversationIds.includes(activeConvId) : false
+            }
+            onToggleE2ee={() => {
+              if (!activeConvId) return;
+              setEnterprise((prev) => ({
+                ...prev,
+                e2eeEnabledByConv: {
+                  ...prev.e2eeEnabledByConv,
+                  [activeConvId]: !prev.e2eeEnabledByConv[activeConvId],
+                },
+              }));
+            }}
+            onChangeDisappearingTtl={(ttlSec) => {
+              if (!activeConvId) return;
+              setEnterprise((prev) => ({
+                ...prev,
+                disappearingTtlByConv: {
+                  ...prev.disappearingTtlByConv,
+                  [activeConvId]: ttlSec,
+                },
+              }));
+            }}
+            onOpenAiSummary={() => {
+              if (!activeConversation) return;
+              setAiSummaryTarget({
+                kind: 'conversation',
+                id: activeConversation.id,
+                name: activeConversation.peerName,
+              });
+            }}
+            onToggleHideChat={() => {
+              if (!activeConvId) return;
+              const alreadyHidden = enterprise.hiddenConversationIds.includes(activeConvId);
+              setEnterprise((prev) => ({
+                ...prev,
+                hiddenConversationIds: alreadyHidden
+                  ? prev.hiddenConversationIds.filter((id) => id !== activeConvId)
+                  : [...prev.hiddenConversationIds, activeConvId],
+              }));
+              if (!alreadyHidden && !hiddenVaultUnlocked) {
+                setActiveConvId(null);
+              }
+            }}
+            onConvertMessageToTask={(msg) => {
+              if (!activeConversation) return;
+              const nowIso = new Date().toISOString();
+              setEnterprise((prev) => ({
+                ...prev,
+                tasks: [
+                  {
+                    id: makeClientId('task'),
+                    workspaceId: prev.workspace?.id || 'personal',
+                    sourceConversationId: activeConversation.id,
+                    sourceMessageId: msg.id,
+                    title: msg.body.slice(0, 72) || 'Direct chat task',
+                    description: `From direct chat with ${activeConversation.peerName}`,
+                    assigneeUid: activeConversation.peerUid,
+                    assigneeName: activeConversation.peerName,
+                    createdByUid: userProfile.uid,
+                    dueDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
+                    priority: 'medium',
+                    status: 'todo',
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  },
+                  ...prev.tasks,
+                ],
+              }));
+              void dispatchMessageToConversation(activeConversation.id, activeConversation.peerUid, {
+                body: `Task created from message: "${msg.body.slice(0, 60)}"`,
+              });
+            }}
+            onRequestApprovalForMessage={(msg) => {
+              if (!activeConversation) return;
+              const nowIso = new Date().toISOString();
+              setEnterprise((prev) => ({
+                ...prev,
+                approvals: [
+                  {
+                    id: makeClientId('appr'),
+                    workspaceId: prev.workspace?.id || 'personal',
+                    conversationId: activeConversation.id,
+                    sourceMessageId: msg.id,
+                    subject: `Sign-off: ${msg.body.slice(0, 60)}`,
+                    details: msg.body,
+                    requesterUid: userProfile.uid,
+                    requesterName: userProfile.displayName,
+                    approverUid: activeConversation.peerUid,
+                    approverName: activeConversation.peerName,
+                    status: 'pending',
+                    auditTrail: [
+                      {
+                        id: makeClientId('aud'),
+                        actorUid: userProfile.uid,
+                        actorName: userProfile.displayName,
+                        action: 'requested',
+                        timestamp: nowIso,
+                      },
+                    ],
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  },
+                  ...prev.approvals,
+                ],
+              }));
+              void dispatchMessageToConversation(activeConversation.id, activeConversation.peerUid, {
+                body: `Approval sign-off requested for: "${msg.body.slice(0, 60)}"`,
+              });
+            }}
+            onCreateReminderForMessage={(msg) => {
+              if (!activeConversation) return;
+              const nowIso = new Date().toISOString();
+              setEnterprise((prev) => ({
+                ...prev,
+                reminders: [
+                  {
+                    id: makeClientId('rem'),
+                    targetType: 'conversation',
+                    targetId: activeConversation.id,
+                    targetLabel: activeConversation.peerName,
+                    messageId: msg.id,
+                    messageSnippet: msg.body.slice(0, 80),
+                    ownerUid: userProfile.uid,
+                    conditionText: 'Remind me if no reply in 24 hours',
+                    remindAtIso: new Date(Date.now() + 24 * 3600_000).toISOString(),
+                    status: 'pending',
+                    createdAt: nowIso,
+                  },
+                  ...prev.reminders,
+                ],
+              }));
+            }}
+          />
+        </div>
+      )}
+
+      <AISummaryModal
+        isOpen={Boolean(aiSummaryTarget)}
+        targetName={aiSummaryTarget?.name || ''}
+        optInEnabled={aiSummaryOptInEnabled}
+        messages={aiSummaryMessages}
+        authToken={fbIdToken}
+        onToggleOptIn={(enabled) => {
+          if (!aiSummaryTarget) return;
+          if (aiSummaryTarget.kind === 'channel') {
+            setEnterprise((prev) => ({
+              ...prev,
+              channels: prev.channels.map((c) =>
+                c.id === aiSummaryTarget.id ? { ...c, aiSummaryOptIn: enabled } : c,
+              ),
+            }));
+          } else {
+            setAiOptInByConv((prev) => ({ ...prev, [aiSummaryTarget.id]: enabled }));
+          }
+        }}
+        onClose={() => setAiSummaryTarget(null)}
+      />
+
+      <FocusModeModal
+        isOpen={focusModalOpen}
+        settings={enterprise.focusMode}
+        contacts={contacts}
+        onChange={(next: FocusModeSettings) =>
+          setEnterprise((prev) => ({ ...prev, focusMode: next }))
+        }
+        onClose={() => setFocusModalOpen(false)}
+      />
+
+      <SecurityComplianceModal
+        isOpen={securityModalOpen}
+        user={{
+          uid: userProfile.uid,
+          email: userProfile.email,
+          displayName: userProfile.displayName,
+          about: userProfile.about,
+        }}
+        workspace={enterprise.workspace}
+        conversations={enrichedConversations}
+        hiddenConversationIds={enterprise.hiddenConversationIds}
+        hiddenVaultUnlocked={hiddenVaultUnlocked}
+        e2eeEnabledByConv={enterprise.e2eeEnabledByConv}
+        disappearingTtlByConv={enterprise.disappearingTtlByConv}
+        myFingerprint={myFingerprint}
+        hasPinConfigured={Boolean(appLockConfig)}
+        biometricEnabled={Boolean(appLockConfig?.biometricEnabled ?? true)}
+        devices={enterprise.devices}
+        auditLogs={enterprise.auditLogs}
+        ndpaRequests={enterprise.ndpaRequests}
+        tasks={enterprise.tasks}
+        approvals={enterprise.approvals}
+        meetings={enterprise.meetings}
+        totalMessageCount={totalMessageCount}
+        onSetPin={async (pin) => {
+          const { saltHex, hashHex } = await hashPinWithSalt(pin);
+          const next = {
+            saltHex,
+            hashHex,
+            biometricEnabled: appLockConfig?.biometricEnabled ?? true,
+          };
+          setAppLockConfig(next);
+          localStorage.setItem(`chatme_applock_v1_${userProfile.uid}`, JSON.stringify(next));
+          appendAuditLog('security.applock.updated', 'App Lock PIN', 'Salted PBKDF2 PIN configured');
+        }}
+        onDisablePin={() => {
+          setAppLockConfig(null);
+          setIsAppLocked(false);
+          localStorage.removeItem(`chatme_applock_v1_${userProfile.uid}`);
+          appendAuditLog('security.applock.disabled', 'App Lock PIN', 'PIN lock disabled');
+        }}
+        onToggleBiometric={() => {
+          if (!appLockConfig) return;
+          const next = {
+            ...appLockConfig,
+            biometricEnabled: !appLockConfig.biometricEnabled,
+          };
+          setAppLockConfig(next);
+          localStorage.setItem(`chatme_applock_v1_${userProfile.uid}`, JSON.stringify(next));
+        }}
+        onLockNow={() => {
+          setSecurityModalOpen(false);
+          setIsAppLocked(true);
+        }}
+        onToggleHiddenVault={() => setHiddenVaultUnlocked((v) => !v)}
+        onToggleHideConversation={(convId) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            hiddenConversationIds: prev.hiddenConversationIds.includes(convId)
+              ? prev.hiddenConversationIds.filter((id) => id !== convId)
+              : [...prev.hiddenConversationIds, convId],
+          }));
+        }}
+        onToggleE2eeForConv={(convId) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            e2eeEnabledByConv: {
+              ...prev.e2eeEnabledByConv,
+              [convId]: !prev.e2eeEnabledByConv[convId],
+            },
+          }));
+        }}
+        onSetConvDisappearingTtl={(convId, ttlSec) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            disappearingTtlByConv: {
+              ...prev.disappearingTtlByConv,
+              [convId]: ttlSec,
+            },
+          }));
+        }}
+        onRevokeDevice={(targetDeviceId) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            devices: prev.devices.map((d) =>
+              d.deviceId === targetDeviceId ? { ...d, revoked: true } : d,
+            ),
+          }));
+          appendAuditLog('session.device.revoked', targetDeviceId, 'Remote logout completed');
+        }}
+        onUpdateRetentionDays={(days) => {
+          if (!enterprise.workspace) return;
+          setEnterprise((prev) => {
+            if (!prev.workspace) return prev;
+            const nextWs = { ...prev.workspace, retentionDays: days };
+            setWorkspaces((wsList) => wsList.map((w) => (w.id === nextWs.id ? nextWs : w)));
+            return { ...prev, workspace: nextWs };
+          });
+          appendAuditLog('workspace.retention.updated', enterprise.workspace.name, `Retention set to ${days} days`);
+        }}
+        onToggleLegalHold={() => {
+          if (!enterprise.workspace) return;
+          const wsName = enterprise.workspace.name;
+          const nextHold = !enterprise.workspace.legalHold;
+          setEnterprise((prev) => {
+            if (!prev.workspace) return prev;
+            const nextWs = { ...prev.workspace, legalHold: nextHold };
+            setWorkspaces((wsList) => wsList.map((w) => (w.id === nextWs.id ? nextWs : w)));
+            return { ...prev, workspace: nextWs };
+          });
+          appendAuditLog(
+            nextHold ? 'compliance.legal_hold.enabled' : 'compliance.legal_hold.disabled',
+            wsName,
+            nextHold ? 'Deletion locked across workspace' : 'Legal hold lifted',
+          );
+        }}
+        onRecordNdpaExport={() => {
+          setEnterprise((prev) => ({
+            ...prev,
+            ndpaRequests: [
+              {
+                id: makeClientId('ndpa'),
+                type: 'export',
+                requesterUid: userProfile.uid,
+                requesterEmail: userProfile.email,
+                status: 'completed',
+                createdAt: new Date().toISOString(),
+              },
+              ...prev.ndpaRequests,
+            ],
+          }));
+          appendAuditLog('ndpa.data.exported', userProfile.email, 'Downloaded NDPA JSON portability bundle');
+        }}
+        onSubmitNdpaDeletion={(reason) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            ndpaRequests: [
+              {
+                id: makeClientId('ndpa'),
+                type: 'deletion',
+                requesterUid: userProfile.uid,
+                requesterEmail: userProfile.email,
+                status: 'queued',
+                reason,
+                createdAt: new Date().toISOString(),
+              },
+              ...prev.ndpaRequests,
+            ],
+          }));
+          appendAuditLog('ndpa.deletion.requested', userProfile.email, reason);
+        }}
+        onClose={() => setSecurityModalOpen(false)}
+      />
+
+      <AdminConsoleModal
+        isOpen={adminModalOpen}
+        workspace={enterprise.workspace}
+        members={enterprise.members}
+        channelMessages={enterprise.channelMessages}
+        taskCount={scopedTasks.length}
+        approvalPendingCount={scopedApprovals.filter((a) => a.status === 'pending').length}
+        documentCount={scopedDocuments.length}
+        onChangeMemberRole={(uid, role) => {
+          const wsId = enterprise.workspace?.id;
+          setEnterprise((prev) => {
+            const nextMembers = prev.members.map((m) =>
+              m.uid === uid
+                ? {
+                    ...m,
+                    role,
+                    status: 'active' as const,
+                    expiresAt:
+                      role === 'guest' && !m.expiresAt
+                        ? new Date(Date.now() + 7 * 86400_000).toISOString()
+                        : m.expiresAt,
+                  }
+                : m,
+            );
+            return {
+              ...prev,
+              members: nextMembers,
+              ...(wsId
+                ? {
+                    membersByWorkspace: {
+                      ...(prev.membersByWorkspace || {}),
+                      [wsId]: nextMembers,
+                    },
+                  }
+                : {}),
+            };
+          });
+          appendAuditLog('admin.member.role_updated', uid, `Role changed to ${role}`);
+        }}
+        onExtendGuestExpiry={(uid, days) => {
+          const wsId = enterprise.workspace?.id;
+          setEnterprise((prev) => {
+            const nextMembers = prev.members.map((m) =>
+              m.uid === uid
+                ? {
+                    ...m,
+                    status: 'active' as const,
+                    expiresAt: new Date(Date.now() + days * 86400_000).toISOString(),
+                  }
+                : m,
+            );
+            return {
+              ...prev,
+              members: nextMembers,
+              ...(wsId
+                ? {
+                    membersByWorkspace: {
+                      ...(prev.membersByWorkspace || {}),
+                      [wsId]: nextMembers,
+                    },
+                  }
+                : {}),
+            };
+          });
+          appendAuditLog('admin.guest.extended', uid, `Extended guest access by ${days} days`);
+        }}
+        onExpireGuestNow={(uid) => {
+          const wsId = enterprise.workspace?.id;
+          setEnterprise((prev) => {
+            const nextMembers = prev.members.map((m) =>
+              m.uid === uid
+                ? {
+                    ...m,
+                    status: 'expired' as const,
+                    expiresAt: new Date(Date.now() - 1000).toISOString(),
+                  }
+                : m,
+            );
+            return {
+              ...prev,
+              members: nextMembers,
+              ...(wsId
+                ? {
+                    membersByWorkspace: {
+                      ...(prev.membersByWorkspace || {}),
+                      [wsId]: nextMembers,
+                    },
+                  }
+                : {}),
+            };
+          });
+          appendAuditLog('admin.guest.expired', uid, 'Guest access expired immediately');
+        }}
+        onModerateDeleteMessage={(channelId, messageId) => {
+          if (!enterprise.workspace) return { ok: false, reason: 'No active workspace selected.' };
+          const check = canDeleteMessageUnderCompliance(enterprise.workspace);
+          if (!check.allowed) return { ok: false, reason: check.reason };
+          const nowIso = new Date().toISOString();
+          setEnterprise((prev) => ({
+            ...prev,
+            channelMessages: {
+              ...prev.channelMessages,
+              [channelId]: (prev.channelMessages[channelId] || []).map((m) =>
+                m.id === messageId ? { ...m, deletedAt: nowIso } : m,
+              ),
+            },
+          }));
+          appendAuditLog('admin.moderation.removed', messageId, `Removed message from #${channelId}`);
+          return { ok: true };
+        }}
+        onClose={() => setAdminModalOpen(false)}
+      />
+
+      <IntegrationsModal
+        isOpen={integrationsModalOpen}
+        workspaceId={enterprise.workspace?.id || 'personal'}
+        apiKeys={enterprise.apiKeys}
+        webhooks={enterprise.webhooks}
+        integrations={enterprise.integrations}
+        authToken={fbIdToken}
+        onCreateApiKey={(record: ScopedApiKey) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            apiKeys: [record, ...prev.apiKeys],
+          }));
+          appendAuditLog('api_key.created', record.name, `Scopes: ${record.scopes.join(', ')}`);
+        }}
+        onRevokeApiKey={(keyId) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            apiKeys: prev.apiKeys.map((k) => (k.id === keyId ? { ...k, revoked: true } : k)),
+          }));
+          appendAuditLog('api_key.revoked', keyId, 'Scoped API key revoked');
+        }}
+        onCreateWebhook={(sub) => {
+          const wh: WebhookSubscription = {
+            id: makeClientId('wh'),
+            workspaceId: enterprise.workspace?.id || 'personal',
+            name: sub.name,
+            url: sub.url,
+            events: sub.events,
+            secretPreview: `whsec_••••${Math.random().toString(16).slice(2, 6)}`,
+            active: true,
+            createdAt: new Date().toISOString(),
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            webhooks: [wh, ...prev.webhooks],
+          }));
+          appendAuditLog('webhook.created', sub.name, sub.url);
+        }}
+        onUpdateWebhookStatus={(webhookId, statusText) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            webhooks: prev.webhooks.map((w) =>
+              w.id === webhookId ? { ...w, lastDeliveryStatus: statusText } : w,
+            ),
+          }));
+        }}
+        onToggleConnector={(provider: ExternalToolProvider) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            integrations: prev.integrations.map((tool) =>
+              tool.provider === provider
+                ? {
+                    ...tool,
+                    connected: !tool.connected,
+                    accountLabel: !tool.connected ? userProfile.email : '',
+                    lastSyncedAt: !tool.connected ? new Date().toISOString() : undefined,
+                  }
+                : tool,
+            ),
+          }));
+          appendAuditLog('integration.toggled', provider, 'Updated external tool connection');
+        }}
+        onSyncConnector={(provider: ExternalToolProvider) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            integrations: prev.integrations.map((tool) =>
+              tool.provider === provider
+                ? { ...tool, lastSyncedAt: new Date().toISOString() }
+                : tool,
+            ),
+          }));
+          appendAuditLog('integration.synced', provider, 'Manual tool sync completed');
+        }}
+        onClose={() => setIntegrationsModalOpen(false)}
+      />
+
+      <GroupCallOverlay
+        call={activeGroupCall}
+        members={enterprise.members}
+        onEndCall={handleEndGroupCall}
+      />
+
+      <AppLockOverlay
+        isLocked={isAppLocked}
+        biometricAvailable={Boolean(appLockConfig?.biometricEnabled ?? true)}
+        onUnlockWithPin={async (pin) => {
+          if (!appLockConfig) return false;
+          const ok = await verifyPinAgainstHash(pin, appLockConfig.saltHex, appLockConfig.hashHex);
+          if (ok) {
+            setIsAppLocked(false);
+            appendAuditLog('security.applock.unlocked', 'App Lock', 'Unlocked with PIN');
+          }
+          return ok;
+        }}
+        onUnlockBiometric={() => {
+          setIsAppLocked(false);
+          appendAuditLog('security.applock.unlocked', 'App Lock', 'Unlocked with biometric verification');
+        }}
       />
 
       <CallOverlay

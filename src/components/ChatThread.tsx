@@ -9,12 +9,18 @@ import {
 } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
+  Clock,
+  EyeOff,
+  FileCheck2,
   FileText,
   Film,
   Forward,
   Image as ImageIcon,
+  Lock,
   Mic,
   MoreHorizontal,
   Paperclip,
@@ -24,7 +30,9 @@ import {
   Reply,
   Search,
   Send,
+  Sparkles,
   Square,
+  Timer,
   Trash2,
   Video,
   WifiOff,
@@ -48,6 +56,7 @@ import {
   type ConversationSummary,
   type ReplySnapshot,
 } from '../lib/chatLogic';
+import { isMessageExpiredByTimer } from '../lib/enterpriseLogic';
 import {
   prepareDocumentFile,
   prepareOriginalImageFile,
@@ -73,6 +82,7 @@ interface ChatThreadProps {
     body: string;
     media?: PreparedMediaPayload;
     replyTo?: ReplySnapshot;
+    scheduleAtIso?: string;
   }) => Promise<void>;
   onEditMessage: (message: ChatMessage, newBody: string) => Promise<void>;
   onDeleteForMe: (message: ChatMessage) => Promise<void>;
@@ -84,6 +94,18 @@ interface ChatThreadProps {
   onStartCall: (callType: 'AUDIO' | 'VIDEO') => void;
   onTypingChange: (isTyping: boolean) => void;
   onFlushOutbox: () => void;
+  // Enterprise props
+  e2eeEnabled?: boolean;
+  disappearingTtlSec?: number;
+  legalHoldActive?: boolean;
+  isHiddenChat?: boolean;
+  onToggleE2ee?: () => void;
+  onChangeDisappearingTtl?: (ttlSec: number) => void;
+  onOpenAiSummary?: () => void;
+  onToggleHideChat?: () => void;
+  onConvertMessageToTask?: (message: ChatMessage) => void;
+  onRequestApprovalForMessage?: (message: ChatMessage) => void;
+  onCreateReminderForMessage?: (message: ChatMessage) => void;
 }
 
 function renderHighlightedText(text: string, query: string): ReactNode {
@@ -126,6 +148,17 @@ export function ChatThread({
   onStartCall,
   onTypingChange,
   onFlushOutbox,
+  e2eeEnabled = false,
+  disappearingTtlSec = 0,
+  legalHoldActive = false,
+  isHiddenChat = false,
+  onToggleE2ee,
+  onChangeDisappearingTtl,
+  onOpenAiSummary,
+  onToggleHideChat,
+  onConvertMessageToTask,
+  onRequestApprovalForMessage,
+  onCreateReminderForMessage,
 }: ChatThreadProps) {
   const [draft, setDraft] = useState('');
   const [replyingTo, setReplyingTo] = useState<ReplySnapshot | null>(null);
@@ -135,6 +168,8 @@ export function ChatThread({
   const [isCompressing, setIsCompressing] = useState(false);
 
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [scheduleAt, setScheduleAt] = useState('');
   const [activeActionMsgId, setActiveActionMsgId] = useState<string | null>(null);
   const [actionMenuPlacement, setActionMenuPlacement] = useState<'up' | 'down'>('up');
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
@@ -162,7 +197,12 @@ export function ChatThread({
   const docInputRef = useRef<HTMLInputElement | null>(null);
 
   const visibleMessages = useMemo(
-    () => messages.filter((m) => isMessageVisibleToUser(m, currentUid)),
+    () =>
+      messages.filter(
+        (m) =>
+          isMessageVisibleToUser(m, currentUid) &&
+          !isMessageExpiredByTimer(m.expiresAt),
+      ),
     [messages, currentUid],
   );
 
@@ -431,16 +471,22 @@ export function ChatThread({
     const mediaToSend = stagedMedia || undefined;
     const replySnapshot = replyingTo || undefined;
 
+    const scheduledIso =
+      scheduleOpen && scheduleAt ? new Date(scheduleAt).toISOString() : undefined;
+
     setDraft('');
     setStagedMedia(null);
     setReplyingTo(null);
     setMediaNotice(null);
+    setScheduleOpen(false);
+    setScheduleAt('');
     onTypingChange(false);
 
     await onSendMessage({
       body: text,
       media: mediaToSend,
       replyTo: replySnapshot,
+      scheduleAtIso: scheduledIso,
     });
   };
 
@@ -531,9 +577,66 @@ export function ChatThread({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <span className="hidden lg:inline text-xs text-slate-400 truncate max-w-[160px] mr-1">
-            {conversation.peerEmail}
-          </span>
+          {onToggleE2ee && (
+            <button
+              type="button"
+              onClick={onToggleE2ee}
+              aria-label={e2eeEnabled ? 'End-to-end encryption enabled' : 'Enable end-to-end encryption'}
+              title={e2eeEnabled ? 'E2EE On (ECDH + AES-GCM)' : 'Enable 1-to-1 E2EE'}
+              className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                e2eeEnabled
+                  ? 'bg-[#EBF2FC] text-[#0E4DA4]'
+                  : 'text-slate-500 hover:bg-slate-100'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">{e2eeEnabled ? 'E2EE On' : 'E2EE'}</span>
+            </button>
+          )}
+          {onChangeDisappearingTtl && (
+            <label className="hidden lg:inline-flex items-center gap-1 text-xs text-slate-600">
+              <Timer className="w-3.5 h-3.5 text-[#0E4DA4]" />
+              <span className="sr-only">Disappearing message timer</span>
+              <select
+                aria-label="Disappearing message timer"
+                value={disappearingTtlSec}
+                onChange={(e) => onChangeDisappearingTtl(Number(e.target.value))}
+                className="h-9 px-2 rounded-lg border border-slate-200 bg-[#F5F8FC] text-xs font-medium text-slate-800"
+              >
+                <option value={0}>Timer: Off</option>
+                <option value={300}>5m</option>
+                <option value={3600}>1h</option>
+                <option value={86400}>24h</option>
+                <option value={604800}>7d</option>
+              </select>
+            </label>
+          )}
+          {onOpenAiSummary && (
+            <button
+              type="button"
+              onClick={onOpenAiSummary}
+              aria-label="AI Catch-Up Summary"
+              title="AI Catch-Up Summary"
+              className="min-w-[38px] min-h-[38px] px-2 rounded-xl flex items-center justify-center text-[#0E4DA4] hover:bg-[#EBF2FC] transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+          )}
+          {onToggleHideChat && (
+            <button
+              type="button"
+              onClick={onToggleHideChat}
+              aria-label={isHiddenChat ? 'Unhide chat' : 'Hide chat'}
+              title={isHiddenChat ? 'Unhide chat' : 'Hide chat in vault'}
+              className={`min-w-[38px] min-h-[38px] rounded-xl hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                isHiddenChat
+                  ? 'bg-[#EBF2FC] text-[#0E4DA4]'
+                  : 'text-slate-500 hover:bg-slate-100'
+              }`}
+            >
+              <EyeOff className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onStartCall('AUDIO')}
@@ -766,6 +869,12 @@ export function ChatThread({
                     )}
 
                     <div className="mt-1 flex items-center justify-end gap-1.5">
+                      {msg.encryptionVersion === 1 && !isDeletedAll && (
+                        <span className="text-[10px] font-semibold text-[#0E4DA4]">E2EE</span>
+                      )}
+                      {msg.expiresAt && !isDeletedAll && (
+                        <span className="text-[10px] text-amber-700">· Ephemeral</span>
+                      )}
                       {msg.editedAt && !isDeletedAll && (
                         <span className="text-[11px] text-slate-400">Edited</span>
                       )}
@@ -877,10 +986,60 @@ export function ChatThread({
                                 Edit
                               </button>
                             )}
+
+                            {onConvertMessageToTask && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setActiveActionMsgId(null);
+                                  onConvertMessageToTask(msg);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                              >
+                                <CheckSquare className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                                Turn into Task
+                              </button>
+                            )}
+
+                            {onRequestApprovalForMessage && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setActiveActionMsgId(null);
+                                  onRequestApprovalForMessage(msg);
+                                }}
+                                className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                                Request Approval
+                              </button>
+                            )}
+
+                            {onCreateReminderForMessage && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setActiveActionMsgId(null);
+                                  onCreateReminderForMessage(msg);
+                                  setMediaNotice('Follow-up reminder set for 24h if unanswered.');
+                                }}
+                                className="w-full px-3 py-2 rounded-xl text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer"
+                              >
+                                <Bell className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                                Follow-Up Reminder
+                              </button>
+                            )}
                           </>
                         )}
 
-                        {!isConfirmDelete ? (
+                        {legalHoldActive ? (
+                          <div className="px-3 py-2 rounded-xl bg-amber-50 text-[11px] text-amber-900 font-medium">
+                            Legal Hold active — deletion locked
+                          </div>
+                        ) : !isConfirmDelete ? (
                           <button
                             type="button"
                             role="menuitem"
@@ -1057,6 +1216,34 @@ export function ChatThread({
         </div>
       )}
 
+      {/* Schedule Send Strip */}
+      {scheduleOpen && !editingMsg && (
+        <div className="px-4 py-2 bg-white border-t border-slate-200 flex items-center justify-between gap-3 flex-wrap shrink-0">
+          <label htmlFor="chat-schedule-time" className="text-xs font-semibold text-[#0E4DA4]">
+            Schedule send for:
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="chat-schedule-time"
+              type="datetime-local"
+              value={scheduleAt}
+              onChange={(e) => setScheduleAt(e.target.value)}
+              className="h-9 px-2.5 rounded-lg border border-slate-200 text-xs text-slate-900"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setScheduleOpen(false);
+                setScheduleAt('');
+              }}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Composer */}
       {isRecording ? (
         <div className="px-3 sm:px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
@@ -1094,7 +1281,7 @@ export function ChatThread({
           className="px-3 sm:px-4 py-2.5 sm:py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex items-center gap-2 shrink-0 relative"
         >
           {!editingMsg && (
-            <div className="relative shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0 relative">
               <button
                 type="button"
                 disabled={isCompressing}
@@ -1103,6 +1290,20 @@ export function ChatThread({
                 className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
               >
                 <Paperclip className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                aria-label="Schedule message"
+                title="Schedule message"
+                onClick={() => setScheduleOpen((v) => !v)}
+                className={`min-w-[44px] min-h-[44px] rounded-xl border hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+                  scheduleOpen
+                    ? 'bg-[#EBF2FC] border-[#0E4DA4] text-[#0E4DA4]'
+                    : 'bg-[#F5F8FC] border-slate-200 text-slate-600 hover:text-[#0E4DA4]'
+                }`}
+              >
+                <Clock className="w-4 h-4" />
               </button>
 
               {attachMenuOpen && (
@@ -1155,7 +1356,7 @@ export function ChatThread({
                 ? 'Add a caption (optional)...'
                 : editingMsg
                 ? 'Update your message...'
-                : 'Type a message...'
+                : 'Type a message or /task, /remind...'
             }
             maxLength={4000}
             className="flex-1 min-w-0 h-11 px-3.5 sm:px-4 rounded-xl bg-[#F5F8FC] border border-slate-200 text-[16px] sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
@@ -1179,7 +1380,9 @@ export function ChatThread({
               className="min-w-[44px] min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#0E4DA4] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-[#093575] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
             >
               <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">{editingMsg ? 'Save' : 'Send'}</span>
+              <span className="hidden sm:inline">
+                {editingMsg ? 'Save' : scheduleOpen && scheduleAt ? 'Schedule' : 'Send'}
+              </span>
             </button>
           )}
         </form>

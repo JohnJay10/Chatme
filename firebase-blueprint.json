@@ -19,7 +19,7 @@
     },
     "DirectoryProfile": {
       "title": "DirectoryProfile",
-      "description": "Non-PII public profile visible to verified ChatMe users for sending contact requests.",
+      "description": "Non-PII public profile visible to verified ChatMe users for contact discovery and optional E2EE public key.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -27,6 +27,7 @@
         "about": { "type": "string", "minLength": 0, "maxLength": 160 },
         "photoUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
         "discoverable": { "type": "boolean" },
+        "publicKeyJwk": { "type": "object" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "discoverable", "updatedAt"]
@@ -81,7 +82,7 @@
     },
     "UserDevice": {
       "title": "UserDevice",
-      "description": "Registered device with FCM push token metadata.",
+      "description": "Registered device with FCM push token and remote session revocation status.",
       "type": "object",
       "properties": {
         "deviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -89,10 +90,26 @@
         "deviceName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "platform": { "type": "string", "enum": ["ANDROID", "IOS", "WEB"] },
         "fcmToken": { "type": "string", "minLength": 0, "maxLength": 512 },
+        "revoked": { "type": "boolean" },
         "lastActiveAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["deviceId", "userId", "deviceName", "platform", "lastActiveAt", "createdAt"]
+    },
+    "UserSecuritySettings": {
+      "title": "UserSecuritySettings",
+      "description": "Owner-only Focus Mode schedule, App Lock salted PIN hash, and hidden chat IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appLockEnabled": { "type": "boolean" },
+        "pinSaltHex": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "pinHashHex": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "hiddenConversationIds": { "type": "array" },
+        "focusMode": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "appLockEnabled", "updatedAt"]
     },
     "PresenceStatus": {
       "title": "PresenceStatus",
@@ -108,7 +125,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "One-to-one direct conversation metadata with per-participant unread and received counts.",
+      "description": "One-to-one direct conversation metadata with per-participant unread, disappearing timer, and E2EE status.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -119,6 +136,8 @@
         "lastMessageAt": { "type": "string", "format": "date-time" },
         "unreadCounts": { "type": "object" },
         "receivedCounts": { "type": "object" },
+        "disappearingTtlSec": { "type": "number" },
+        "e2eeEnabled": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -127,7 +146,7 @@
     },
     "Message": {
       "title": "Message",
-      "description": "One-to-one chat message supporting rich media metadata, replies, forwarding, reactions, edits, and deletions.",
+      "description": "One-to-one chat message supporting rich media, replies, forwarding, reactions, edits, E2EE, and timers.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -136,7 +155,7 @@
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderDeviceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "type": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "DOCUMENT", "VOICE"] },
-        "body": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "body": { "type": "string", "minLength": 0, "maxLength": 8000 },
         "attachmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "mediaName": { "type": "string", "minLength": 0, "maxLength": 200 },
         "mediaMime": { "type": "string", "minLength": 0, "maxLength": 120 },
@@ -147,6 +166,7 @@
         "forwarded": { "type": "boolean" },
         "reactions": { "type": "object" },
         "editedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
         "deletedFor": { "type": "array" },
         "deletedForEveryone": { "type": "boolean" },
         "encryptionVersion": { "type": "number" },
@@ -238,12 +258,196 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "callId", "senderId", "candidate", "createdAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Organization workspace with departments, teams, retention policies, and legal hold flag.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "retentionDays": { "type": "number" },
+        "legalHold": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "retentionDays", "legalHold", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Organization member record with RBAC role and optional automatic guest expiry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member", "guest"] },
+        "status": { "type": "string", "enum": ["active", "expired", "suspended"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "WorkspaceChannel": {
+      "title": "WorkspaceChannel",
+      "description": "Workspace channel supporting standard, announcement, and private rooms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "topic": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "kind": { "type": "string", "enum": ["standard", "announcement", "private"] },
+        "disappearingTtlSec": { "type": "number" },
+        "aiSummaryOptIn": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "name", "kind", "disappearingTtlSec", "aiSummaryOptIn", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ChannelMessage": {
+      "title": "ChannelMessage",
+      "description": "Channel message with thread parent reference, read analytics, and optional bot interactive buttons.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "parentMessageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seenByUids": { "type": "array" },
+        "isBot": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "channelId", "workspaceId", "senderUid", "senderName", "body", "seenByUids", "createdAt"]
+    },
+    "WorkspaceTask": {
+      "title": "WorkspaceTask",
+      "description": "Actionable task converted from a chat/channel message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "assigneeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "title", "assigneeUid", "priority", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Sign-off approval workflow on a message or shared document with audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "subject", "requesterUid", "approverUid", "status", "createdAt", "updatedAt"]
+    },
+    "SharedDocument": {
+      "title": "SharedDocument",
+      "description": "Versioned document stored inside a workspace channel library.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "currentVersion": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "channelId", "title", "currentVersion", "createdByUid", "updatedAt"]
+    },
+    "MeetingItem": {
+      "title": "MeetingItem",
+      "description": "Scheduled workspace meeting with RSVPs and post-meeting notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "organizerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "channelId", "title", "organizerUid", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Append-only governance audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "actorUid", "action", "createdAt"]
+    },
+    "NdpaComplianceRequest": {
+      "title": "NdpaComplianceRequest",
+      "description": "Owner-only NDPA data export or deletion request record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["export", "deletion"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["completed", "queued"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "requesterUid", "status", "createdAt"]
+    },
+    "WorkspaceApiKey": {
+      "title": "WorkspaceApiKey",
+      "description": "Hashed scoped API key metadata for public API integrations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "prefix": { "type": "string", "minLength": 8, "maxLength": 24 },
+        "keyHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "revoked": { "type": "boolean" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "name", "prefix", "keyHash", "revoked", "createdByUid", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserPrivate" },
       "description": "Owner-only user profile and privacy preferences."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/UserContact" },
+      "description": "Owner-only saved contacts."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Owner-only device and FCM token registrations with remote logout revocation."
+    },
+    "/users/{userId}/security/{docId}": {
+      "schema": { "$ref": "#/entities/UserSecuritySettings" },
+      "description": "Owner-only App Lock PIN hash, Focus Mode, and Hidden Chats vault."
     },
     "/directory/{userId}": {
       "schema": { "$ref": "#/entities/DirectoryProfile" },
@@ -256,14 +460,6 @@
     "/emailIndex/{emailHash}": {
       "schema": { "$ref": "#/entities/EmailIndex" },
       "description": "Exact-hash lookup index for Gmail contact discovery without exposing PII."
-    },
-    "/users/{userId}/contacts/{contactUid}": {
-      "schema": { "$ref": "#/entities/UserContact" },
-      "description": "Owner-only saved contacts."
-    },
-    "/users/{userId}/devices/{deviceId}": {
-      "schema": { "$ref": "#/entities/UserDevice" },
-      "description": "Owner-only device and FCM token registrations."
     },
     "/presence/{userId}": {
       "schema": { "$ref": "#/entities/PresenceStatus" },
@@ -296,6 +492,50 @@
     "/calls/{callId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/CallCandidate" },
       "description": "WebRTC ICE candidates belonging to a call session."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Enterprise organization workspace with retention and legal hold governance."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Workspace member roles and automatic guest expiration records."
+    },
+    "/workspaces/{workspaceId}/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/WorkspaceChannel" },
+      "description": "Standard, announcement, and private channels within a workspace."
+    },
+    "/workspaces/{workspaceId}/channelMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChannelMessage" },
+      "description": "Channel and threaded messages gated by active workspace membership and channel write permissions."
+    },
+    "/workspaces/{workspaceId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/WorkspaceTask" },
+      "description": "Tasks created from messages within a workspace."
+    },
+    "/workspaces/{workspaceId}/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Message/file approval workflows with audit trails."
+    },
+    "/workspaces/{workspaceId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/SharedDocument" },
+      "description": "Versioned shared documents per channel."
+    },
+    "/workspaces/{workspaceId}/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/MeetingItem" },
+      "description": "Scheduled meetings with RSVPs and post-meeting channel notes."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Append-only organization audit logs."
+    },
+    "/workspaces/{workspaceId}/apiKeys/{keyId}": {
+      "schema": { "$ref": "#/entities/WorkspaceApiKey" },
+      "description": "Hashed scoped API keys managed by workspace admins."
+    },
+    "/ndpaRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/NdpaComplianceRequest" },
+      "description": "Owner-only NDPA data export and deletion compliance requests."
     }
   }
 }
