@@ -102,16 +102,28 @@ interface SidebarProps {
   openWorkItemsCount: number;
   onSelectWorkspace: (workspaceId: string) => void;
   onSelectChannel: (channelId: string) => void;
-  onCreateWorkspace: (name: string, description: string, departmentName: string, teamName: string) => void;
+  onCreateWorkspace: (
+    name: string,
+    description: string,
+    departmentName: string,
+    teamName: string,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onCreateChannel: (
     name: string,
     topic: string,
     kind: ChannelKind,
     departmentId?: string,
     teamId?: string,
-  ) => void;
-  onCreateDepartment: (name: string, leadUid?: string) => void;
-  onCreateTeam: (departmentId: string, name: string, memberUids: string[]) => void;
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onCreateDepartment: (
+    name: string,
+    leadUid?: string,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onCreateTeam: (
+    departmentId: string,
+    name: string,
+    memberUids: string[],
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onToggleTeamMember: (teamId: string, memberUid: string) => void;
   onAddMember: (input: {
     uid?: string;
@@ -622,6 +634,16 @@ export function Sidebar({
           </div>
         )}
         {activeTab === 'chats' && (() => {
+          const matchingTeams = workspaces.flatMap((ws) =>
+            ws.teams
+              .filter(
+                (t) =>
+                  !q ||
+                  t.name.toLowerCase().includes(q) ||
+                  ws.name.toLowerCase().includes(q),
+              )
+              .map((team) => ({ ws, team })),
+          );
           const matchingChannels = channels.filter((ch) => {
             if (!q) return true;
             const wsName = workspaces.find((w) => w.id === ch.workspaceId)?.name || workspace?.name || '';
@@ -636,15 +658,17 @@ export function Sidebar({
             );
           });
           const matchingOtherWorkspaces = workspaces.filter((ws) => {
-            if (workspace && ws.id === workspace.id) return false;
+            if (workspace && ws.id === workspace.id && matchingChannels.length > 0) return false;
+            if (ws.teams.length > 0) return false;
             if (!q) return true;
-            return (
-              ws.name.toLowerCase().includes(q) ||
-              ws.teams.some((t) => t.name.toLowerCase().includes(q))
-            );
+            return ws.name.toLowerCase().includes(q);
           });
           const hasTeamsSection =
-            workspaces.length > 0 && (matchingChannels.length > 0 || matchingOtherWorkspaces.length > 0 || !q);
+            workspaces.length > 0 &&
+            (matchingTeams.length > 0 ||
+              matchingChannels.length > 0 ||
+              matchingOtherWorkspaces.length > 0 ||
+              !q);
 
           return (
           <div>
@@ -723,6 +747,44 @@ export function Sidebar({
                   </button>
                 </div>
                 <div className="divide-y divide-slate-100">
+                  {matchingTeams.map(({ ws, team }) => {
+                    const isActiveWs = workspace?.id === ws.id;
+                    const linkedCh = isActiveWs
+                      ? channels.find((c) => c.teamId === team.id) || channels[0] || null
+                      : null;
+                    return (
+                      <button
+                        key={`${ws.id}__${team.id}`}
+                        type="button"
+                        onClick={() => {
+                          if (!isActiveWs) onSelectWorkspace(ws.id);
+                          if (linkedCh) {
+                            onSelectChannel(linkedCh.id);
+                          } else {
+                            onChangeTab('workspaces');
+                          }
+                        }}
+                        className="w-full px-4 py-2.5 flex items-center gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer min-h-[54px]"
+                      >
+                        <span className="w-9 h-9 rounded-xl bg-[#0E4DA4]/10 text-[#0E4DA4] inline-flex items-center justify-center shrink-0">
+                          <Users className="w-4 h-4" />
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-display text-sm font-semibold text-slate-900 truncate">
+                              {team.name}
+                            </span>
+                            <span className="text-[10px] font-medium text-[#0E4DA4] truncate max-w-[110px]">
+                              {ws.name}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            Team · {team.memberUids.length} member{team.memberUids.length === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
                   {matchingChannels.map((ch) => {
                     const isSelected = ch.id === activeChannelId;
                     const wsName = workspace?.name || 'Workspace';
@@ -784,9 +846,7 @@ export function Sidebar({
                           {ws.name}
                         </span>
                         <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                          {ws.teams.length > 0
-                            ? `Teams: ${ws.teams.map((t) => t.name).join(', ')}`
-                            : `${ws.departments.length} dept · Open workspace`}
+                          {ws.departments.length} dept · Open workspace
                         </p>
                       </div>
                     </button>

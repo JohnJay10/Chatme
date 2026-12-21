@@ -325,6 +325,14 @@ service cloud.firestore {
         && getWorkspaceMember(workspaceId, request.auth.uid).role in ['owner', 'admin'];
     }
 
+    function isWorkspaceOwnerOrAdmin(workspaceId) {
+      return isWorkspaceAdmin(workspaceId)
+        || (
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+          && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
+        );
+    }
+
     function isWorkspaceModeratorOrAbove(workspaceId) {
       return isWorkspaceActiveMember(workspaceId)
         && getWorkspaceMember(workspaceId, request.auth.uid).role in ['owner', 'admin', 'moderator'];
@@ -1062,7 +1070,10 @@ service cloud.firestore {
           && isValidId(workspaceId)
           && isValidId(channelId)
           && isValidChannel(incoming(), workspaceId, channelId)
-          && isWorkspaceModeratorOrAbove(workspaceId)
+          && (
+            isWorkspaceModeratorOrAbove(workspaceId)
+            || getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
+          )
           && incoming().createdBy == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -1281,7 +1292,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser()
         && isValidId(inviteToken)
         && isValidWorkspaceInvite(incoming(), inviteToken)
-        && isWorkspaceAdmin(incoming().workspaceId)
+        && isWorkspaceOwnerOrAdmin(incoming().workspaceId)
         && incoming().createdBy == request.auth.uid
         && incoming().status == 'active'
         && incoming().createdAt == request.time
@@ -1298,7 +1309,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           (
-            isWorkspaceAdmin(existing().workspaceId)
+            isWorkspaceOwnerOrAdmin(existing().workspaceId)
             && incoming().status == 'revoked'
             && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
           )
@@ -1326,7 +1337,7 @@ service cloud.firestore {
         );
       allow delete: if isVerifiedUser()
         && isValidId(inviteToken)
-        && isWorkspaceAdmin(existing().workspaceId);
+        && isWorkspaceOwnerOrAdmin(existing().workspaceId);
     }
 
     match /ndpaRequests/{reqId} {

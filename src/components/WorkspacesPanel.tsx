@@ -46,16 +46,23 @@ interface WorkspacesPanelProps {
     description: string,
     departmentName: string,
     teamName: string,
-  ) => void;
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onCreateChannel: (
     name: string,
     topic: string,
     kind: ChannelKind,
     departmentId?: string,
     teamId?: string,
-  ) => void;
-  onCreateDepartment: (name: string, leadUid?: string) => void;
-  onCreateTeam: (departmentId: string, name: string, memberUids: string[]) => void;
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onCreateDepartment: (
+    name: string,
+    leadUid?: string,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onCreateTeam: (
+    departmentId: string,
+    name: string,
+    memberUids: string[],
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onToggleTeamMember: (teamId: string, memberUid: string) => void;
   onAddMember: (input: {
     uid?: string;
@@ -162,6 +169,13 @@ export function WorkspacesPanel({
   const [teamName, setTeamName] = useState('');
   const [teamMemberUids, setTeamMemberUids] = useState<string[]>([]);
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
+  const [creatingWs, setCreatingWs] = useState(false);
+  const [wsFeedback, setWsFeedback] = useState<{ kind: 'ok' | 'warn'; text: string } | null>(null);
+  const [creatingStructure, setCreatingStructure] = useState(false);
+  const [structureFeedback, setStructureFeedback] = useState<{
+    kind: 'ok' | 'warn';
+    text: string;
+  } | null>(null);
 
   const currentMember = members.find((m) => m.uid === currentUid);
   const isManager = canMemberManageWorkspace(currentMember);
@@ -178,26 +192,50 @@ export function WorkspacesPanel({
       !availableContacts.some((c) => c.contactUid === d.uid),
   );
 
-  const handleWsSubmit = (e: FormEvent) => {
+  const handleWsSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!wsName.trim()) return;
-    onCreateWorkspace(
-      wsName.trim(),
-      wsDesc.trim(),
-      wsDept.trim(),
-      wsTeam.trim(),
-    );
-    setWsName('');
-    setWsDesc('');
-    setWsDept('');
-    setWsTeam('');
-    setShowNewWs(false);
+    if (!wsName.trim() || creatingWs) return;
+    setCreatingWs(true);
+    setWsFeedback(null);
+    try {
+      const res = await onCreateWorkspace(
+        wsName.trim(),
+        wsDesc.trim(),
+        wsDept.trim(),
+        wsTeam.trim(),
+      );
+      if (res && res.ok === false) {
+        setWsFeedback({
+          kind: 'warn',
+          text: res.message || 'Could not create workspace. Please try again.',
+        });
+        return;
+      }
+      setWsName('');
+      setWsDesc('');
+      setWsDept('');
+      setWsTeam('');
+      setShowNewWs(false);
+      if (res && res.message) {
+        setWsFeedback({ kind: 'ok', text: res.message });
+      }
+    } finally {
+      setCreatingWs(false);
+    }
   };
 
-  const handleChannelSubmit = (e: FormEvent) => {
+  const handleChannelSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chName.trim()) return;
-    onCreateChannel(chName.trim(), chTopic.trim(), chKind, chDeptId || undefined);
+    setStructureFeedback(null);
+    const res = await onCreateChannel(chName.trim(), chTopic.trim(), chKind, chDeptId || undefined);
+    if (res && res.ok === false) {
+      setStructureFeedback({
+        kind: 'warn',
+        text: res.message || 'Could not create channel.',
+      });
+      return;
+    }
     setChName('');
     setChTopic('');
     setChKind('standard');
@@ -258,27 +296,59 @@ export function WorkspacesPanel({
     }
   };
 
-  const handleCreateDepartmentSubmit = (e: FormEvent) => {
+  const handleCreateDepartmentSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!deptName.trim()) return;
-    onCreateDepartment(deptName.trim(), deptLeadUid || currentUid);
-    setDeptName('');
-    setDeptLeadUid('');
-    setShowNewDept(false);
+    if (!deptName.trim() || creatingStructure) return;
+    setCreatingStructure(true);
+    setStructureFeedback(null);
+    try {
+      const res = await onCreateDepartment(deptName.trim(), deptLeadUid || currentUid);
+      if (res && res.ok === false) {
+        setStructureFeedback({
+          kind: 'warn',
+          text: res.message || 'Could not create department.',
+        });
+        return;
+      }
+      setDeptName('');
+      setDeptLeadUid('');
+      setShowNewDept(false);
+      if (res && res.message) {
+        setStructureFeedback({ kind: 'ok', text: res.message });
+      }
+    } finally {
+      setCreatingStructure(false);
+    }
   };
 
-  const handleCreateTeamSubmit = (e: FormEvent) => {
+  const handleCreateTeamSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const targetDeptId = teamDeptId || workspace?.departments[0]?.id || '';
-    if (!teamName.trim() || !targetDeptId) return;
-    onCreateTeam(
-      targetDeptId,
-      teamName.trim(),
-      teamMemberUids.length > 0 ? teamMemberUids : [currentUid],
-    );
-    setTeamName('');
-    setTeamMemberUids([]);
-    setShowNewTeam(false);
+    if (!teamName.trim() || creatingStructure) return;
+    setCreatingStructure(true);
+    setStructureFeedback(null);
+    try {
+      const targetDeptId = teamDeptId || workspace?.departments[0]?.id || '';
+      const res = await onCreateTeam(
+        targetDeptId,
+        teamName.trim(),
+        teamMemberUids.length > 0 ? teamMemberUids : [currentUid],
+      );
+      if (res && res.ok === false) {
+        setStructureFeedback({
+          kind: 'warn',
+          text: res.message || 'Could not create team.',
+        });
+        return;
+      }
+      setTeamName('');
+      setTeamMemberUids([]);
+      setShowNewTeam(false);
+      if (res && res.message) {
+        setStructureFeedback({ kind: 'ok', text: res.message });
+      }
+    } finally {
+      setCreatingStructure(false);
+    }
   };
 
   const toggleNewTeamMember = (uid: string) => {
@@ -479,12 +549,25 @@ export function WorkspacesPanel({
                 className="w-full h-10 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
               />
             </div>
+            {wsFeedback && (
+              <p
+                role="status"
+                className={`text-[11px] rounded-lg px-2.5 py-2 ${
+                  wsFeedback.kind === 'ok'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border border-amber-200'
+                }`}
+              >
+                {wsFeedback.text}
+              </p>
+            )}
             <button
               type="submit"
-              className="w-full h-10 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              disabled={creatingWs}
+              className="w-full h-10 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Create Workspace
+              {creatingWs ? 'Creating Workspace...' : 'Create Workspace'}
             </button>
           </form>
         </section>
@@ -570,11 +653,25 @@ export function WorkspacesPanel({
             </div>
             <button
               type="submit"
-              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+              disabled={creatingWs}
+              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
             >
-              Create Organization
+              {creatingWs ? 'Creating...' : 'Create Organization'}
             </button>
           </form>
+        )}
+
+        {wsFeedback && (
+          <p
+            role="status"
+            className={`text-[11px] rounded-lg px-2.5 py-2 ${
+              wsFeedback.kind === 'ok'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-amber-50 text-amber-900 border border-amber-200'
+            }`}
+          >
+            {wsFeedback.text}
+          </p>
         )}
 
         <div className="flex items-center gap-2 pt-1">
@@ -910,8 +1007,298 @@ export function WorkspacesPanel({
         </section>
       )}
 
+      {/* Departments & Teams (Immediately visible at top after workspace card) */}
+      <section aria-label="Departments and teams" className="space-y-2 border-t border-slate-100 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-bold text-slate-800">
+            Departments &amp; Teams ({workspace.teams.length})
+          </h3>
+          {isManager && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewDept((v) => !v);
+                  setShowNewTeam(false);
+                }}
+                className="text-xs font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                Dept
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewTeam((v) => !v);
+                  setShowNewDept(false);
+                }}
+                className="text-xs font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Team
+              </button>
+            </div>
+          )}
+        </div>
+
+        {structureFeedback && (
+          <p
+            role="status"
+            className={`text-[11px] rounded-lg px-2.5 py-2 ${
+              structureFeedback.kind === 'ok'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-amber-50 text-amber-900 border border-amber-200'
+            }`}
+          >
+            {structureFeedback.text}
+          </p>
+        )}
+
+        {showNewDept && (
+          <form onSubmit={handleCreateDepartmentSubmit} className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2">
+            <input
+              type="text"
+              required
+              aria-label="Department name"
+              value={deptName}
+              onChange={(e) => setDeptName(e.target.value)}
+              placeholder="New department name"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
+            />
+            <select
+              aria-label="Department lead"
+              value={deptLeadUid}
+              onChange={(e) => setDeptLeadUid(e.target.value)}
+              className="w-full h-9 px-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
+            >
+              <option value="">Lead: Myself</option>
+              {members.map((m) => (
+                <option key={m.uid} value={m.uid}>
+                  Lead: {m.displayName}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              disabled={creatingStructure}
+              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
+            >
+              {creatingStructure ? 'Saving...' : 'Create Department'}
+            </button>
+          </form>
+        )}
+
+        {showNewTeam && (
+          <form onSubmit={handleCreateTeamSubmit} className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2">
+            {workspace.departments.length > 0 && (
+              <select
+                aria-label="Team department"
+                value={teamDeptId || workspace.departments[0]?.id || ''}
+                onChange={(e) => setTeamDeptId(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
+              >
+                {workspace.departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    Department: {d.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="text"
+              required
+              aria-label="Team name"
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              placeholder="New team name"
+              className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
+            />
+            {members.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[11px] font-semibold text-slate-600">Select team members:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {members.map((m) => {
+                    const selected = teamMemberUids.includes(m.uid);
+                    return (
+                      <button
+                        key={m.uid}
+                        type="button"
+                        onClick={() => toggleNewTeamMember(m.uid)}
+                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                          selected
+                            ? 'bg-[#0E4DA4] text-white border-[#0E4DA4]'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {m.displayName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={creatingStructure}
+              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
+            >
+              {creatingStructure ? 'Saving...' : 'Create Team'}
+            </button>
+          </form>
+        )}
+
+        {workspace.departments.length === 0 && workspace.teams.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 bg-[#F8FAFC] p-3 text-center">
+            <p className="text-xs text-slate-500">
+              No departments or teams yet. Click &quot;+ Team&quot; or &quot;+ Dept&quot; above to add one.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {workspace.departments.map((dept) => {
+              const deptTeams = workspace.teams.filter((t) => t.departmentId === dept.id);
+              const leadName = memberNameByUid.get(dept.leadUid);
+              return (
+                <div key={dept.id} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-900">{dept.name}</p>
+                    {leadName && (
+                      <span className="text-[11px] text-slate-500 truncate">Lead: {leadName}</span>
+                    )}
+                  </div>
+
+                  {deptTeams.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">No teams in this department yet.</p>
+                  ) : (
+                    <div className="space-y-1.5 pt-1">
+                      {deptTeams.map((team) => {
+                        const isEditing = editingTeamId === team.id;
+                        const effectiveMemberUids = Array.from(
+                          new Set([
+                            ...team.memberUids,
+                            ...members.filter((m) => m.teamId === team.id).map((m) => m.uid),
+                          ]),
+                        );
+                        const names = effectiveMemberUids
+                          .map((uid) => memberNameByUid.get(uid))
+                          .filter(Boolean);
+                        const linkedCh =
+                          channels.find((c) => c.teamId === team.id) || channels[0] || null;
+                        return (
+                          <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-800 truncate">
+                                  {team.name} ({effectiveMemberUids.length})
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {names.length > 0 ? names.join(', ') : 'No members assigned'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {linkedCh && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectChannel(linkedCh.id)}
+                                    className="text-[11px] font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
+                                  >
+                                    Chat
+                                  </button>
+                                )}
+                                {isManager && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingTeamId((cur) => (cur === team.id ? null : team.id))
+                                    }
+                                    className="text-[11px] font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
+                                  >
+                                    {isEditing ? 'Done' : 'Members'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {isEditing && (
+                              <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200/80">
+                                {members.map((m) => {
+                                  const inTeam = effectiveMemberUids.includes(m.uid);
+                                  return (
+                                    <button
+                                      key={m.uid}
+                                      type="button"
+                                      onClick={() => onToggleTeamMember(team.id, m.uid)}
+                                      className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
+                                        inTeam
+                                          ? 'bg-[#0E4DA4] text-white border-[#0E4DA4]'
+                                          : 'bg-white text-slate-700 border-slate-200'
+                                      }`}
+                                    >
+                                      {inTeam ? `✓ ${m.displayName}` : `+ ${m.displayName}`}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {(() => {
+              const deptIds = new Set(workspace.departments.map((d) => d.id));
+              const orphanTeams = workspace.teams.filter((t) => !deptIds.has(t.departmentId));
+              if (orphanTeams.length === 0) return null;
+              return (
+                <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 space-y-1.5">
+                  <p className="text-xs font-bold text-slate-900">Teams</p>
+                  <div className="space-y-1.5 pt-1">
+                    {orphanTeams.map((team) => {
+                      const effectiveMemberUids = Array.from(
+                        new Set([
+                          ...team.memberUids,
+                          ...members.filter((m) => m.teamId === team.id).map((m) => m.uid),
+                        ]),
+                      );
+                      const names = effectiveMemberUids
+                        .map((uid) => memberNameByUid.get(uid))
+                        .filter(Boolean);
+                      const linkedCh =
+                        channels.find((c) => c.teamId === team.id) || channels[0] || null;
+                      return (
+                        <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 truncate">
+                              {team.name} ({effectiveMemberUids.length})
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {names.length > 0 ? names.join(', ') : 'No members assigned'}
+                            </p>
+                          </div>
+                          {linkedCh && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectChannel(linkedCh.id)}
+                              className="text-[11px] font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer"
+                            >
+                              Chat
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+      </section>
+
       {/* Channels List */}
-      <section aria-label="Workspace channels" className="space-y-2">
+      <section aria-label="Workspace channels" className="space-y-2 border-t border-slate-100 pt-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold text-slate-800">
             Channels ({channels.length})
@@ -1105,220 +1492,6 @@ export function WorkspacesPanel({
                 )}
               </div>
             ))}
-          </div>
-        )}
-      </section>
-
-      {/* Departments & Teams (Interactive Creation & Assignment) */}
-      <section aria-label="Departments and teams" className="space-y-2 border-t border-slate-100 pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-bold text-slate-800">Departments &amp; Teams</h3>
-          {isManager && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowNewDept((v) => !v);
-                  setShowNewTeam(false);
-                }}
-                className="text-xs font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                Dept
-              </button>
-              {workspace.departments.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowNewTeam((v) => !v);
-                    setShowNewDept(false);
-                  }}
-                  className="text-xs font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Team
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {showNewDept && (
-          <form onSubmit={handleCreateDepartmentSubmit} className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2">
-            <input
-              type="text"
-              required
-              aria-label="Department name"
-              value={deptName}
-              onChange={(e) => setDeptName(e.target.value)}
-              placeholder="New department name"
-              className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-            />
-            <select
-              aria-label="Department lead"
-              value={deptLeadUid}
-              onChange={(e) => setDeptLeadUid(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-            >
-              <option value="">Lead: Myself</option>
-              {members.map((m) => (
-                <option key={m.uid} value={m.uid}>
-                  Lead: {m.displayName}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
-            >
-              Create Department
-            </button>
-          </form>
-        )}
-
-        {showNewTeam && workspace.departments.length > 0 && (
-          <form onSubmit={handleCreateTeamSubmit} className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2">
-            <select
-              aria-label="Team department"
-              value={teamDeptId || workspace.departments[0]?.id || ''}
-              onChange={(e) => setTeamDeptId(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-            >
-              {workspace.departments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  Department: {d.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              required
-              aria-label="Team name"
-              value={teamName}
-              onChange={(e) => setTeamName(e.target.value)}
-              placeholder="New team name"
-              className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-900"
-            />
-            {members.length > 0 && (
-              <div className="space-y-1">
-                <p className="text-[11px] font-semibold text-slate-600">Select team members:</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {members.map((m) => {
-                    const selected = teamMemberUids.includes(m.uid);
-                    return (
-                      <button
-                        key={m.uid}
-                        type="button"
-                        onClick={() => toggleNewTeamMember(m.uid)}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
-                          selected
-                            ? 'bg-[#0E4DA4] text-white border-[#0E4DA4]'
-                            : 'bg-white text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {m.displayName}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-            <button
-              type="submit"
-              className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
-            >
-              Create Team
-            </button>
-          </form>
-        )}
-
-        {workspace.departments.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-[#F8FAFC] p-3 text-center">
-            <p className="text-xs text-slate-500">
-              No departments or teams yet. Click &quot;+ Dept&quot; above to structure your organization.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {workspace.departments.map((dept) => {
-              const deptTeams = workspace.teams.filter((t) => t.departmentId === dept.id);
-              const leadName = memberNameByUid.get(dept.leadUid);
-              return (
-                <div key={dept.id} className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-slate-900">{dept.name}</p>
-                    {leadName && (
-                      <span className="text-[11px] text-slate-500 truncate">Lead: {leadName}</span>
-                    )}
-                  </div>
-
-                  {deptTeams.length === 0 ? (
-                    <p className="text-[11px] text-slate-500">No teams in this department yet.</p>
-                  ) : (
-                    <div className="space-y-1.5 pt-1">
-                      {deptTeams.map((team) => {
-                        const isEditing = editingTeamId === team.id;
-                        const effectiveMemberUids = Array.from(
-                          new Set([
-                            ...team.memberUids,
-                            ...members.filter((m) => m.teamId === team.id).map((m) => m.uid),
-                          ]),
-                        );
-                        const names = effectiveMemberUids
-                          .map((uid) => memberNameByUid.get(uid))
-                          .filter(Boolean);
-                        return (
-                          <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-800 truncate">
-                                  {team.name} ({effectiveMemberUids.length})
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {names.length > 0 ? names.join(', ') : 'No members assigned'}
-                                </p>
-                              </div>
-                              {isManager && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setEditingTeamId((cur) => (cur === team.id ? null : team.id))
-                                  }
-                                  className="text-[11px] font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer"
-                                >
-                                  {isEditing ? 'Done' : 'Members'}
-                                </button>
-                              )}
-                            </div>
-                            {isEditing && (
-                              <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200/80">
-                                {members.map((m) => {
-                                  const inTeam = effectiveMemberUids.includes(m.uid);
-                                  return (
-                                    <button
-                                      key={m.uid}
-                                      type="button"
-                                      onClick={() => onToggleTeamMember(team.id, m.uid)}
-                                      className={`px-2 py-1 rounded-md text-[11px] font-semibold border cursor-pointer ${
-                                        inTeam
-                                          ? 'bg-[#0E4DA4] text-white border-[#0E4DA4]'
-                                          : 'bg-white text-slate-700 border-slate-200'
-                                      }`}
-                                    >
-                                      {inTeam ? `✓ ${m.displayName}` : `+ ${m.displayName}`}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
           </div>
         )}
       </section>

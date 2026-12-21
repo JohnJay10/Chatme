@@ -340,6 +340,8 @@ function ChatMeWorkspace() {
   const wsBackfilledRef = useRef<Set<string>>(new Set());
   const seenSentMsgIdsRef = useRef<Set<string>>(new Set());
   const localWorkspacesRef = useRef<Workspace[]>([]);
+  const pendingWorkspacesRef = useRef<Map<string, Workspace>>(new Map());
+  const pendingWorkspacePatchesRef = useRef<Map<string, Workspace>>(new Map());
 
   // E2EE & App Lock State
   const [identityKeys, setIdentityKeys] = useState<{
@@ -896,6 +898,16 @@ function ChatMeWorkspace() {
       const mergedMap = new Map<string, Workspace>();
       for (const [id, ws] of memberMap.entries()) mergedMap.set(id, ws);
       for (const [id, ws] of ownerMap.entries()) mergedMap.set(id, ws);
+      for (const [id, ws] of pendingWorkspacesRef.current.entries()) {
+        if (!mergedMap.has(id)) {
+          mergedMap.set(id, ws);
+        }
+      }
+      for (const [id, patchedWs] of pendingWorkspacePatchesRef.current.entries()) {
+        if (mergedMap.has(id)) {
+          mergedMap.set(id, patchedWs);
+        }
+      }
       const mergedList = Array.from(mergedMap.values()).sort((a, b) =>
         b.createdAt.localeCompare(a.createdAt),
       );
@@ -1058,13 +1070,21 @@ function ChatMeWorkspace() {
             createdAt: toIso(cd.createdAt),
           };
         });
-        setEnterprise((prev) => ({
-          ...prev,
-          channels: [
-            ...remoteChannels,
-            ...prev.channels.filter((c) => c.workspaceId !== liveWorkspaceId),
-          ],
-        }));
+        setEnterprise((prev) => {
+          if (
+            remoteChannels.length === 0 &&
+            pendingWorkspacesRef.current.has(liveWorkspaceId)
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            channels: [
+              ...remoteChannels,
+              ...prev.channels.filter((c) => c.workspaceId !== liveWorkspaceId),
+            ],
+          };
+        });
       },
       () => undefined,
     );
@@ -4901,10 +4921,15 @@ function ChatMeWorkspace() {
           }
         }}
         onSelectChannel={handleSelectChannel}
-        onCreateWorkspace={(name, description, departmentName, teamName) => {
+        onCreateWorkspace={async (name, description, departmentName, teamName) => {
+          const cleanName = name.trim();
+          if (!cleanName) {
+            return { ok: false, message: 'Enter a workspace name.' };
+          }
           const wsId = makeClientId('ws');
-          const cleanDept = departmentName.trim();
           const cleanTeam = teamName.trim();
+          // If a team is specified without a department, create a General department so the team is never dropped.
+          const cleanDept = departmentName.trim() || (cleanTeam ? 'General' : '');
           const deptId = cleanDept ? makeClientId('dept') : undefined;
           const teamId = cleanTeam && deptId ? makeClientId('team') : undefined;
           const chGeneralId = makeClientId('ch');
@@ -4920,9 +4945,10 @@ function ChatMeWorkspace() {
 
           const newWs: Workspace = {
             id: wsId,
-            name,
+            name: cleanName,
             description: description.trim(),
             ownerUid: userProfile.uid,
+            memberIds: [userProfile.uid],
             departments,
             teams,
             retentionDays: 365,
@@ -4941,7 +4967,7 @@ function ChatMeWorkspace() {
             id: chGeneralId,
             workspaceId: wsId,
             name: 'general',
-            topic: `General channel for ${name}`,
+            topic: `General channel for ${cleanName}`,
             kind: 'standard',
             ...(deptId ? { departmentId: deptId } : {}),
             ...(teamId ? { teamId } : {}),
@@ -4950,6 +4976,13 @@ function ChatMeWorkspace() {
             createdBy: userProfile.uid,
             createdAt: nowIso,
           };
+
+          const prevWorkspaces = workspaces;
+          const prevEnterprise = enterprise;
+          const prevActiveChannelId = activeChannelId;
+          const prevActiveConvId = activeConvId;
+
+          pendingWorkspacesRef.current.set(wsId, newWs);
           setWorkspaces((prev) => [newWs, ...prev]);
           setEnterprise((prev) => ({
             ...prev,
@@ -4961,67 +4994,97 @@ function ChatMeWorkspace() {
             },
             channels: [starterCh, ...prev.channels],
           }));
-          setActiveChannelId(chGeneralId);
-          setActiveConvId(null);
+          const isDesktopViewport =
+            typeof window === 'undefined' ? true : window.innerWidth >= 768;
+          if (isDesktopViewport) {
+            setActiveChannelId(chGeneralId);
+            setActiveConvId(null);
+          }
           appendAuditLog(
             'workspace.created',
-            name,
+            cleanName,
             [cleanDept && `Department ${cleanDept}`, cleanTeam && `Team ${cleanTeam}`]
               .filter(Boolean)
               .join(' / ') || 'Organization created',
           );
 
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
-            void (async () => {
-              try {
-                const batch = writeBatch(db);
-                batch.set(doc(db, 'workspaces', wsId), {
-                  id: wsId,
-                  name: name.slice(0, 100),
-                  description: description.trim().slice(0, 300),
-                  ownerUid: fbUser.uid,
-                  memberIds: [fbUser.uid],
-                  departments: departments.slice(0, 50),
-                  teams: teams.slice(0, 100),
-                  retentionDays: 365,
-                  legalHold: false,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                batch.set(doc(db, 'workspaces', wsId, 'members', fbUser.uid), {
-                  uid: fbUser.uid,
-                  displayName: userProfile.displayName.slice(0, 80),
-                  email: userProfile.email.slice(0, 254),
-                  role: 'owner',
-                  status: 'active',
-                  ...(deptId ? { departmentId: deptId } : {}),
-                  ...(teamId ? { teamId } : {}),
-                  joinedAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                batch.set(doc(db, 'workspaces', wsId, 'channels', chGeneralId), {
-                  id: chGeneralId,
-                  workspaceId: wsId,
-                  name: 'general',
-                  topic: `General channel for ${name}`.slice(0, 240),
-                  kind: 'standard',
-                  ...(deptId ? { departmentId: deptId } : {}),
-                  ...(teamId ? { teamId } : {}),
-                  disappearingTtlSec: 0,
-                  aiSummaryOptIn: true,
-                  createdBy: fbUser.uid,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-                await batch.commit();
-              } catch {
-                // Local state remains active if offline or unverified
+            try {
+              // Step 1: commit workspace + owner membership together first so members/{uid} exists
+              // before creating #general (which checks isWorkspaceModeratorOrAbove via exists/get).
+              const batch = writeBatch(db);
+              batch.set(doc(db, 'workspaces', wsId), {
+                id: wsId,
+                name: cleanName.slice(0, 100),
+                description: description.trim().slice(0, 300),
+                ownerUid: fbUser.uid,
+                memberIds: [fbUser.uid],
+                departments: departments.slice(0, 50),
+                teams: teams.slice(0, 100),
+                retentionDays: 365,
+                legalHold: false,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              batch.set(doc(db, 'workspaces', wsId, 'members', fbUser.uid), {
+                uid: fbUser.uid,
+                displayName: userProfile.displayName.slice(0, 80),
+                email: userProfile.email.slice(0, 254),
+                role: 'owner',
+                status: 'active',
+                ...(deptId ? { departmentId: deptId } : {}),
+                ...(teamId ? { teamId } : {}),
+                joinedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              await batch.commit();
+
+              // Step 2: create the starter #general channel now that owner membership exists.
+              await setDoc(doc(db, 'workspaces', wsId, 'channels', chGeneralId), {
+                id: chGeneralId,
+                workspaceId: wsId,
+                name: 'general',
+                topic: `General channel for ${cleanName}`.slice(0, 240),
+                kind: 'standard',
+                ...(deptId ? { departmentId: deptId } : {}),
+                ...(teamId ? { teamId } : {}),
+                disappearingTtlSec: 0,
+                aiSummaryOptIn: true,
+                createdBy: fbUser.uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              pendingWorkspacesRef.current.delete(wsId);
+              return { ok: true, message: `Workspace "${cleanName}" created.` };
+            } catch (err) {
+              pendingWorkspacesRef.current.delete(wsId);
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code || '')
+                  : '';
+              const isPerm = code.includes('permission-denied');
+              if (isPerm) {
+                setWorkspaces(prevWorkspaces);
+                setEnterprise(prevEnterprise);
+                setActiveChannelId(prevActiveChannelId);
+                setActiveConvId(prevActiveConvId);
+                return {
+                  ok: false,
+                  message:
+                    'Could not save workspace (permission-denied). Publish the latest Firestore rules in Firebase Console and try again.',
+                };
               }
-            })();
+              return {
+                ok: false,
+                message: `Workspace could not be saved to Firebase (${code || 'network error'}). Please try again.`,
+              };
+            }
           }
+          pendingWorkspacesRef.current.delete(wsId);
+          return { ok: true, message: `Workspace "${cleanName}" created.` };
         }}
-        onCreateChannel={(name, topic, kind: ChannelKind, departmentId?: string, teamId?: string) => {
-          if (!enterprise.workspace) return;
+        onCreateChannel={async (name, topic, kind: ChannelKind, departmentId?: string, teamId?: string) => {
+          if (!enterprise.workspace) return { ok: false, message: 'No active workspace selected.' };
           const wsId = enterprise.workspace.id;
           const cleanName = name.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-|-$/g, '') || 'channel';
           const chId = makeClientId('ch');
@@ -5042,72 +5105,156 @@ function ChatMeWorkspace() {
             ...prev,
             channels: [...prev.channels, newCh],
           }));
-          setActiveChannelId(chId);
-          setActiveConvId(null);
+          const isDesktopViewport =
+            typeof window === 'undefined' ? true : window.innerWidth >= 768;
+          if (isDesktopViewport) {
+            setActiveChannelId(chId);
+            setActiveConvId(null);
+          }
           appendAuditLog('channel.created', `#${cleanName}`, `Kind: ${kind}`);
 
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
-            void setDoc(doc(db, 'workspaces', wsId, 'channels', chId), {
-              id: chId,
-              workspaceId: wsId,
-              name: cleanName.slice(0, 80),
-              topic: (topic || `${cleanName} team collaboration`).slice(0, 240),
-              kind,
-              ...(departmentId ? { departmentId } : {}),
-              ...(teamId ? { teamId } : {}),
-              disappearingTtlSec: 0,
-              aiSummaryOptIn: false,
-              createdBy: fbUser.uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
+            try {
+              await setDoc(doc(db, 'workspaces', wsId, 'channels', chId), {
+                id: chId,
+                workspaceId: wsId,
+                name: cleanName.slice(0, 80),
+                topic: (topic || `${cleanName} team collaboration`).slice(0, 240),
+                kind,
+                ...(departmentId ? { departmentId } : {}),
+                ...(teamId ? { teamId } : {}),
+                disappearingTtlSec: 0,
+                aiSummaryOptIn: false,
+                createdBy: fbUser.uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code || '')
+                  : '';
+              return {
+                ok: false,
+                message: `Could not save #${cleanName} (${code || 'error'}). Make sure the latest Firestore rules are published.`,
+              };
+            }
           }
+          return { ok: true, message: `Channel #${cleanName} created.` };
         }}
-        onCreateDepartment={(name, leadUid) => {
-          if (!enterprise.workspace) return;
+        onCreateDepartment={async (name, leadUid) => {
+          if (!enterprise.workspace) return { ok: false, message: 'No active workspace selected.' };
+          const prevWs = enterprise.workspace;
           const updatedWs = addDepartmentToWorkspace(
-            enterprise.workspace,
+            prevWs,
             name,
             leadUid || userProfile.uid,
           );
+          pendingWorkspacePatchesRef.current.set(updatedWs.id, updatedWs);
           setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
           setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
           appendAuditLog('department.created', name, 'Added department to workspace');
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
-            void updateDoc(doc(db, 'workspaces', updatedWs.id), {
-              departments: updatedWs.departments.slice(0, 50),
-              updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
+            try {
+              await updateDoc(doc(db, 'workspaces', updatedWs.id), {
+                departments: updatedWs.departments.slice(0, 50),
+                updatedAt: serverTimestamp(),
+              });
+              pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+            } catch (err) {
+              pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+              setWorkspaces((prev) => prev.map((w) => (w.id === prevWs.id ? prevWs : w)));
+              setEnterprise((prev) => ({ ...prev, workspace: prevWs }));
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code || '')
+                  : '';
+              return {
+                ok: false,
+                message: `Could not save department (${code || 'error'}). Publish the latest Firestore rules and try again.`,
+              };
+            }
+          } else {
+            pendingWorkspacePatchesRef.current.delete(updatedWs.id);
           }
+          return { ok: true, message: `Department "${name.trim()}" created.` };
         }}
-        onCreateTeam={(departmentId, name, memberUids) => {
-          if (!enterprise.workspace) return;
+        onCreateTeam={async (departmentId, name, memberUids) => {
+          if (!enterprise.workspace) return { ok: false, message: 'No active workspace selected.' };
+          const prevWs = enterprise.workspace;
+          let baseWs = prevWs;
+          let targetDeptId = departmentId;
+          let createdDefaultDept = false;
+          if (!targetDeptId || !baseWs.departments.some((d) => d.id === targetDeptId)) {
+            if (baseWs.departments.length > 0) {
+              targetDeptId = baseWs.departments[0].id;
+            } else {
+              baseWs = addDepartmentToWorkspace(baseWs, 'General', userProfile.uid);
+              targetDeptId = baseWs.departments[0].id;
+              createdDefaultDept = true;
+            }
+          }
           const updatedWs = addTeamToWorkspace(
-            enterprise.workspace,
-            departmentId,
+            baseWs,
+            targetDeptId,
             name,
             memberUids,
           );
+          pendingWorkspacePatchesRef.current.set(updatedWs.id, updatedWs);
           setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
           setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
           appendAuditLog('team.created', name, 'Added team to workspace');
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
-            void updateDoc(doc(db, 'workspaces', updatedWs.id), {
-              teams: updatedWs.teams.slice(0, 100),
-              updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
+            try {
+              const patch: Record<string, unknown> = {
+                teams: updatedWs.teams.slice(0, 100),
+                updatedAt: serverTimestamp(),
+              };
+              if (createdDefaultDept) {
+                patch.departments = updatedWs.departments.slice(0, 50);
+              }
+              await updateDoc(doc(db, 'workspaces', updatedWs.id), patch);
+              pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+            } catch (err) {
+              pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+              setWorkspaces((prev) => prev.map((w) => (w.id === prevWs.id ? prevWs : w)));
+              setEnterprise((prev) => ({ ...prev, workspace: prevWs }));
+              const code =
+                err && typeof err === 'object' && 'code' in err
+                  ? String((err as { code?: unknown }).code || '')
+                  : '';
+              return {
+                ok: false,
+                message: `Could not save team (${code || 'error'}). Publish the latest Firestore rules and try again.`,
+              };
+            }
+          } else {
+            pendingWorkspacePatchesRef.current.delete(updatedWs.id);
           }
+          return { ok: true, message: `Team "${name.trim()}" created.` };
         }}
         onToggleTeamMember={(teamId, memberUid) => {
           if (!enterprise.workspace) return;
-          const updatedWs = toggleMemberInTeam(enterprise.workspace, teamId, memberUid);
+          const prevWs = enterprise.workspace;
+          const updatedWs = toggleMemberInTeam(prevWs, teamId, memberUid);
+          pendingWorkspacePatchesRef.current.set(updatedWs.id, updatedWs);
           setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
           setEnterprise((prev) => ({ ...prev, workspace: updatedWs }));
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
             void updateDoc(doc(db, 'workspaces', updatedWs.id), {
               teams: updatedWs.teams.slice(0, 100),
               updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
+            })
+              .then(() => {
+                pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+              })
+              .catch(() => {
+                pendingWorkspacePatchesRef.current.delete(updatedWs.id);
+                setWorkspaces((prev) => prev.map((w) => (w.id === prevWs.id ? prevWs : w)));
+                setEnterprise((prev) => ({ ...prev, workspace: prevWs }));
+              });
+          } else {
+            pendingWorkspacePatchesRef.current.delete(updatedWs.id);
           }
         }}
         onAddMember={async (input) => {
@@ -5188,7 +5335,7 @@ function ChatMeWorkspace() {
               await setDoc(doc(db, 'workspaceInvites', token), {
                 id: token,
                 workspaceId: wsId,
-                workspaceName: ws.name.slice(0, 100),
+                workspaceName: (ws.name.trim() || 'Workspace').slice(0, 100),
                 role: safeRole,
                 status: 'active',
                 createdBy: fbUser.uid,
@@ -5200,12 +5347,16 @@ function ChatMeWorkspace() {
                 expiresAt: Timestamp.fromDate(new Date(nowMs + days * 86400_000)),
                 createdAt: serverTimestamp(),
               });
-            } catch {
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
               return {
                 ok: false,
                 matchedAccount: false,
                 message:
-                  'Could not send invite request. Please deploy the latest Firestore rules in Firebase and try again.',
+                  code === 'permission-denied'
+                    ? 'Permission denied by Firestore. Publish the updated firestore.rules in Firebase Console for this database and try again.'
+                    : `Could not send invite request${code ? ` (${code})` : ''}. Please try again.`,
               };
             }
 
@@ -5345,7 +5496,7 @@ function ChatMeWorkspace() {
               await setDoc(doc(db, 'workspaceInvites', token), {
                 id: token,
                 workspaceId: enterprise.workspace.id,
-                workspaceName: enterprise.workspace.name.slice(0, 100),
+                workspaceName: (enterprise.workspace.name.trim() || 'Workspace').slice(0, 100),
                 role: safeInviteRole,
                 status: 'active',
                 createdBy: fbUser.uid,
@@ -5353,9 +5504,13 @@ function ChatMeWorkspace() {
                 expiresAt: Timestamp.fromDate(new Date(nowMs + Math.max(1, guestDays) * 86400_000)),
                 createdAt: serverTimestamp(),
               });
-            } catch {
+            } catch (err) {
+              const code =
+                err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
               setComplianceBanner(
-                'Could not save invite link. Please deploy the latest Firestore rules in Firebase.',
+                code === 'permission-denied'
+                  ? 'Permission denied by Firestore. Publish the updated firestore.rules in Firebase Console.'
+                  : `Could not save invite link${code ? ` (${code})` : ''}.`,
               );
               return null;
             }

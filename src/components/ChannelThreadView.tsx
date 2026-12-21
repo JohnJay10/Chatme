@@ -185,7 +185,15 @@ export function ChannelThreadView({
               )}
             </div>
             <p className="text-xs text-slate-500 truncate">
-              {workspace.name} · {channel.topic}
+              {workspace.name}
+              {(() => {
+                const relevantTeams = workspace.teams
+                  .filter((t) => !channel.teamId || t.id === channel.teamId)
+                  .map((t) => t.name);
+                return relevantTeams.length > 0 ? ` · ${relevantTeams.join(', ')}` : '';
+              })()}
+              {' · '}
+              {channel.topic}
             </p>
           </div>
         </div>
