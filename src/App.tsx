@@ -337,11 +337,16 @@ function ChatMeWorkspace() {
     expiresAtMs: number;
   } | null>(null);
   const [acceptingInvite, setAcceptingInvite] = useState(false);
+  const [dismissedInviteTokens, setDismissedInviteTokens] = useState<string[]>([]);
   const wsBackfilledRef = useRef<Set<string>>(new Set());
   const seenSentMsgIdsRef = useRef<Set<string>>(new Set());
   const localWorkspacesRef = useRef<Workspace[]>([]);
   const pendingWorkspacesRef = useRef<Map<string, Workspace>>(new Map());
   const pendingWorkspacePatchesRef = useRef<Map<string, Workspace>>(new Map());
+  const serverUnreadByConvRef = useRef<Map<string, number>>(new Map());
+  const convSnapshotSeqRef = useRef<Map<string, number>>(new Map());
+  const resettingConvUnreadRef = useRef<Set<string>>(new Set());
+  const markingReadMsgIdsRef = useRef<Set<string>>(new Set());
 
   // E2EE & App Lock State
   const [identityKeys, setIdentityKeys] = useState<{
@@ -1375,7 +1380,9 @@ function ChatMeWorkspace() {
         }
         flushInvites();
       },
-      () => undefined,
+      (err) => {
+        console.warn('Could not listen for incoming workspace invites:', err);
+      },
     );
 
     const unsubOutgoing = onSnapshot(
@@ -1387,7 +1394,9 @@ function ChatMeWorkspace() {
         }
         flushInvites();
       },
-      () => undefined,
+      (err) => {
+        console.warn('Could not listen for outgoing workspace invites:', err);
+      },
     );
 
     return () => {
@@ -1763,7 +1772,14 @@ function ChatMeWorkspace() {
                 ? (data.receivedCounts as Record<string, unknown>)
                 : {};
             const rawUnread = Number(unreadMap[uid] ?? 0);
+            const safeUnread = Number.isFinite(rawUnread) && rawUnread > 0 ? rawUnread : 0;
             const rawReceived = Number(receivedMap[uid] ?? 0);
+            const prevSeq = convSnapshotSeqRef.current.get(d.id) ?? 0;
+            convSnapshotSeqRef.current.set(d.id, prevSeq + 1);
+            serverUnreadByConvRef.current.set(d.id, safeUnread);
+            if (safeUnread === 0) {
+              resettingConvUnreadRef.current.delete(d.id);
+            }
             const lastMessageAt = tsToIso(data.lastMessageAt || data.updatedAt);
             const lastMessageSenderId = String(data.lastMessageSenderId || '');
             const lastMessageText = String(data.lastMessageText || '');
@@ -1793,7 +1809,7 @@ function ChatMeWorkspace() {
               lastMessageText,
               lastMessageAt,
               lastMessageSenderId,
-              unreadCount: Number.isFinite(rawUnread) && rawUnread > 0 ? rawUnread : 0,
+              unreadCount: safeUnread,
               receivedCount: Number.isFinite(rawReceived) && rawReceived > 0 ? rawReceived : 0,
             };
           })
@@ -1912,18 +1928,20 @@ function ChatMeWorkspace() {
     if (!authReady || !fbUser || !fbUser.emailVerified || !activeConvId) return;
     const uid = fbUser.uid;
     const msgPath = `conversations/${activeConvId}/messages`;
-    const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'asc'), limit(150));
+    const msgQuery = query(collection(db, msgPath), orderBy('createdAt', 'desc'), limit(150));
     const unsubMsgs = onSnapshot(
       msgQuery,
       (snapshot) => {
-        const msgs: ChatMessage[] = snapshot.docs.map((d) =>
-          mapFirestoreDocToMessage(
-            d.id,
-            activeConvId,
-            d.data() as Record<string, unknown>,
-            attachmentCacheRef.current,
-          ),
-        );
+        const msgs: ChatMessage[] = snapshot.docs
+          .map((d) =>
+            mapFirestoreDocToMessage(
+              d.id,
+              activeConvId,
+              d.data() as Record<string, unknown>,
+              attachmentCacheRef.current,
+            ),
+          )
+          .reverse();
 
         const wasInitialized = initialMessagesLoadedConvsRef.current.has(activeConvId);
         for (const m of msgs) {
@@ -1986,42 +2004,120 @@ function ChatMeWorkspace() {
 
   // Mark incoming messages in active conversation as READ in Firestore & clear conversation unread badge
   useEffect(() => {
-    if (!fbUser || !activeConvId || effectiveOffline) return;
+    if (!activeConvId) return;
+    const myUid = fbUser?.uid || userProfile?.uid || '';
+    if (!myUid) return;
+
     const msgs = messagesByConv[activeConvId] || [];
     const unreadFromPeer = msgs.filter(
-      (m) => m.senderId !== fbUser.uid && m.status !== 'READ',
+      (m) => m.senderId !== myUid && m.status !== 'READ',
     );
-    const activeConvDoc = conversations.find((c) => c.id === activeConvId);
-    const needsUnreadReset = Boolean(activeConvDoc && activeConvDoc.unreadCount > 0);
 
-    if (unreadFromPeer.length === 0 && !needsUnreadReset) return;
+    // Demo / local mode: mark incoming messages read locally so unread badge stays cleared when switching chats
+    if (!fbUser || !fbUser.emailVerified || isDemoMode) {
+      if (unreadFromPeer.length === 0) return;
+      const nowIso = new Date().toISOString();
+      setMessagesByConv((prev) => ({
+        ...prev,
+        [activeConvId]: (prev[activeConvId] || []).map((m) =>
+          m.senderId !== myUid && m.status !== 'READ'
+            ? {
+                ...m,
+                status: 'READ',
+                deliveredAt: m.deliveredAt || nowIso,
+                readAt: nowIso,
+              }
+            : m,
+        ),
+      }));
+      return;
+    }
 
-    const markRead = async () => {
-      for (const m of unreadFromPeer) {
-        try {
-          await updateDoc(doc(db, 'conversations', activeConvId, 'messages', m.id), {
-            status: 'READ',
-            deliveredAt: serverTimestamp(),
-            readAt: serverTimestamp(),
-          });
-        } catch {
-          // Ignore race if already updated
+    if (effectiveOffline) return;
+
+    const convId = activeConvId;
+    const uid = fbUser.uid;
+    const serverUnread = serverUnreadByConvRef.current.get(convId) ?? 0;
+    const activeConvDoc = conversations.find((c) => c.id === convId);
+    const needsUnreadReset =
+      Boolean(activeConvDoc) &&
+      serverUnread > 0 &&
+      !resettingConvUnreadRef.current.has(convId);
+
+    // Use true server unread count (not optimistically zeroed UI state) and clear it immediately in parallel
+    if (needsUnreadReset) {
+      const attemptSeq = convSnapshotSeqRef.current.get(convId) ?? 0;
+      resettingConvUnreadRef.current.add(convId);
+      void updateDoc(doc(db, 'conversations', convId), {
+        [`unreadCounts.${uid}`]: 0,
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          if ((convSnapshotSeqRef.current.get(convId) ?? 0) === attemptSeq) {
+            serverUnreadByConvRef.current.set(convId, 0);
+          }
+        })
+        .catch((err) => {
+          console.warn('Could not persist unread count reset:', err);
+        })
+        .finally(() => {
+          resettingConvUnreadRef.current.delete(convId);
+        });
+    }
+
+    const toMark = unreadFromPeer.filter(
+      (m) => !markingReadMsgIdsRef.current.has(`${convId}:${m.id}`),
+    );
+    if (toMark.length === 0) return;
+
+    for (const m of toMark) {
+      markingReadMsgIdsRef.current.add(`${convId}:${m.id}`);
+    }
+
+    const markMessagesRead = async () => {
+      try {
+        for (let i = 0; i < toMark.length; i += 400) {
+          const chunk = toMark.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const m of chunk) {
+            const patch: Record<string, unknown> = {
+              status: 'READ',
+              readAt: serverTimestamp(),
+            };
+            if (!m.deliveredAt) {
+              patch.deliveredAt = serverTimestamp();
+            }
+            batch.update(doc(db, 'conversations', convId, 'messages', m.id), patch);
+          }
+          try {
+            await batch.commit();
+          } catch (batchErr) {
+            console.warn('Batch mark-read failed, retrying individually:', batchErr);
+            for (const m of chunk) {
+              try {
+                const patch: Record<string, unknown> = {
+                  status: 'READ',
+                  readAt: serverTimestamp(),
+                };
+                if (!m.deliveredAt) {
+                  patch.deliveredAt = serverTimestamp();
+                }
+                await updateDoc(doc(db, 'conversations', convId, 'messages', m.id), patch);
+              } catch (singleErr) {
+                console.warn(`Could not mark message ${m.id} as read:`, singleErr);
+              }
+            }
+          }
         }
-      }
-      if (needsUnreadReset) {
-        try {
-          await updateDoc(doc(db, 'conversations', activeConvId), {
-            [`unreadCounts.${fbUser.uid}`]: 0,
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // Ignore if legacy rules haven't been re-deployed yet
+      } finally {
+        for (const m of toMark) {
+          markingReadMsgIdsRef.current.delete(`${convId}:${m.id}`);
         }
       }
     };
 
-    void markRead();
-  }, [fbUser, activeConvId, messagesByConv, conversations, effectiveOffline]);
+    void markMessagesRead();
+  }, [fbUser, userProfile?.uid, isDemoMode, activeConvId, messagesByConv, conversations, effectiveOffline]);
 
   // Enrich conversations with contact metadata + accurate unread & received counts
   const enrichedConversations = useMemo(() => {
@@ -3099,6 +3195,11 @@ function ChatMeWorkspace() {
     setDirectoryUsers([]);
     setContactRequests([]);
     setMessagesByConv({});
+    setDismissedInviteTokens([]);
+    serverUnreadByConvRef.current.clear();
+    convSnapshotSeqRef.current.clear();
+    resettingConvUnreadRef.current.clear();
+    markingReadMsgIdsRef.current.clear();
   };
 
   const handleSelectConversation = (convId: string, targetMsgId?: string) => {
@@ -4747,9 +4848,13 @@ function ChatMeWorkspace() {
       setActiveTab('workspaces');
       setComplianceBanner(`You joined ${inv.workspaceName || 'the workspace'}!`);
       return { ok: true, message: `You joined ${inv.workspaceName || 'the workspace'}!` };
-    } catch {
+    } catch (err) {
+      console.warn('Could not respond to workspace invite:', err);
+      const code = err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
       const msg =
-        'Could not respond to invite. It may have expired, or the latest Firestore rules may not be deployed yet.';
+        code === 'permission-denied'
+          ? 'Could not respond to invite (permission-denied). Make sure the latest Firestore rules are published.'
+          : `Could not respond to invite${code ? ` (${code})` : ''}. It may have expired.`;
       setComplianceBanner(msg);
       return { ok: false, message: msg };
     }
@@ -4816,6 +4921,10 @@ function ChatMeWorkspace() {
       : Boolean(aiOptInByConv[aiSummaryTarget.id])
     : false;
 
+  const activeDashboardInvite = !pendingInvite
+    ? incomingTeamInvites.find((inv) => !dismissedInviteTokens.includes(inv.token)) || null
+    : null;
+
   return (
     <div className="h-dvh w-full flex bg-[#F5F8FC] overflow-hidden relative">
       {pendingInvite && (
@@ -4845,6 +4954,67 @@ function ChatMeWorkspace() {
               type="button"
               disabled={acceptingInvite}
               onClick={() => void handleAcceptWorkspaceInvite()}
+              className="h-8 px-3 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
+            >
+              {acceptingInvite ? 'Joining...' : 'Accept'}
+            </button>
+          </div>
+        </div>
+      )}
+      {activeDashboardInvite && (
+        <div
+          role="dialog"
+          aria-label="Team invite request"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-24px)] max-w-md rounded-2xl border border-[#0E4DA4]/25 bg-white shadow-lg p-3.5 flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900 truncate">
+              Team Invite: {activeDashboardInvite.workspaceName || 'Workspace'}
+            </p>
+            <p className="text-[11px] text-slate-600 truncate">
+              {activeDashboardInvite.fromName
+                ? `${activeDashboardInvite.fromName} invited you as `
+                : 'Invited as '}
+              <span className="capitalize font-semibold">{activeDashboardInvite.role}</span>
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={acceptingInvite}
+              onClick={() =>
+                setDismissedInviteTokens((prev) => [...prev, activeDashboardInvite.token])
+              }
+              className="h-8 px-2 rounded-lg text-xs text-slate-500 hover:bg-slate-100 cursor-pointer"
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              disabled={acceptingInvite}
+              onClick={async () => {
+                setAcceptingInvite(true);
+                try {
+                  await handleRespondTeamInvite(activeDashboardInvite, false);
+                } finally {
+                  setAcceptingInvite(false);
+                }
+              }}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              disabled={acceptingInvite}
+              onClick={async () => {
+                setAcceptingInvite(true);
+                try {
+                  await handleRespondTeamInvite(activeDashboardInvite, true);
+                } finally {
+                  setAcceptingInvite(false);
+                }
+              }}
               className="h-8 px-3 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
             >
               {acceptingInvite ? 'Joining...' : 'Accept'}
@@ -5475,32 +5645,77 @@ function ChatMeWorkspace() {
           const nowMs = Date.now();
           const safeInviteRole: 'moderator' | 'member' | 'guest' =
             role === 'moderator' || role === 'guest' ? role : 'member';
+          const ws = enterprise.workspace;
+          let resolvedUid: string | undefined;
+          let resolvedName: string | undefined;
+
+          if (
+            channel === 'email' &&
+            !isDemoMode &&
+            fbUser &&
+            fbUser.emailVerified &&
+            ws &&
+            isValidGmailOrEmail(target)
+          ) {
+            try {
+              const emailHash = await hashEmailForIndex(normalizeEmail(target));
+              const idxSnap = await getDoc(doc(db, 'emailIndex', emailHash));
+              if (idxSnap.exists()) {
+                const idx = idxSnap.data();
+                const matchedUid = String(idx.uid || '').trim();
+                if (matchedUid) {
+                  if (matchedUid === fbUser.uid || enterprise.members.some((m) => m.uid === matchedUid)) {
+                    setComplianceBanner(`${String(idx.displayName || target)} is already in ${ws.name}.`);
+                    return null;
+                  }
+                  const existingPending = enterprise.invites.find(
+                    (inv) =>
+                      inv.workspaceId === ws.id &&
+                      inv.toUid === matchedUid &&
+                      !inv.accepted &&
+                      inv.status === 'active',
+                  );
+                  if (existingPending) {
+                    return existingPending;
+                  }
+                  resolvedUid = matchedUid;
+                  resolvedName = String(idx.displayName || target.split('@')[0] || 'Teammate').slice(0, 80);
+                }
+              }
+            } catch (err) {
+              console.warn('Could not look up email for workspace invite:', err);
+            }
+          }
+
           const invite: WorkspaceInvite = {
             id: token,
-            workspaceId: enterprise.workspace?.id || 'personal',
-            workspaceName: enterprise.workspace?.name || 'Workspace',
+            workspaceId: ws?.id || 'personal',
+            workspaceName: ws?.name || 'Workspace',
             channel,
-            target: target || `${window.location.origin}/?invite=${token}`,
+            target: resolvedName || target || `${window.location.origin}/?invite=${token}`,
             role: safeInviteRole,
             token,
             createdBy: userProfile.uid,
             fromName: userProfile.displayName,
+            toUid: resolvedUid,
+            toName: resolvedName,
             status: 'active',
             createdAt: new Date(nowMs).toISOString(),
-            expiresAt: new Date(nowMs + guestDays * 86400_000).toISOString(),
+            expiresAt: new Date(nowMs + Math.max(1, guestDays) * 86400_000).toISOString(),
             accepted: false,
           };
 
-          if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace) {
+          if (!isDemoMode && fbUser && fbUser.emailVerified && ws) {
             try {
               await setDoc(doc(db, 'workspaceInvites', token), {
                 id: token,
-                workspaceId: enterprise.workspace.id,
-                workspaceName: (enterprise.workspace.name.trim() || 'Workspace').slice(0, 100),
+                workspaceId: ws.id,
+                workspaceName: (ws.name.trim() || 'Workspace').slice(0, 100),
                 role: safeInviteRole,
                 status: 'active',
                 createdBy: fbUser.uid,
                 fromName: userProfile.displayName.slice(0, 80),
+                ...(resolvedUid ? { toUid: resolvedUid, toName: resolvedName || 'Teammate' } : {}),
                 expiresAt: Timestamp.fromDate(new Date(nowMs + Math.max(1, guestDays) * 86400_000)),
                 createdAt: serverTimestamp(),
               });

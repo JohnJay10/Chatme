@@ -287,11 +287,26 @@ export function WorkspacesPanel({
     if (inv) {
       setLastInviteToken(inv.token);
       setInviteTarget('');
-      setAddFeedback({ kind: 'ok', text: 'Invite link created. Share it so your teammate can join.' });
+      if (inv.toUid) {
+        setAddFeedback({
+          kind: 'ok',
+          text: `Invite request sent to ${inv.toName || 'your teammate'}! They'll see Accept / Decline right on their dashboard.`,
+        });
+      } else if (inviteMethod === 'email') {
+        setAddFeedback({
+          kind: 'warn',
+          text: 'No ChatMe account matched that email yet — copy and share the invite link below so they can join.',
+        });
+      } else {
+        setAddFeedback({
+          kind: 'ok',
+          text: 'Invite link created. Copy and share it so your teammate can join.',
+        });
+      }
     } else {
       setAddFeedback({
         kind: 'warn',
-        text: 'Could not save invite link. Make sure the latest Firestore rules are deployed.',
+        text: 'Could not send invite. Make sure the user is not already a member and that the latest Firestore rules are deployed.',
       });
     }
   };
@@ -998,9 +1013,22 @@ export function WorkspacesPanel({
                 {inviteMethod === 'link' ? 'Generate Invite Link' : `Send ${inviteMethod} Invite`}
               </button>
               {lastInviteToken && (
-                <p className="text-[11px] text-[#0E4DA4] font-mono break-all bg-[#F5F8FC] p-2 rounded-lg">
-                  Invite ready: {window.location.origin}/?invite={lastInviteToken} ({invites.length} sent)
-                </p>
+                <div className="rounded-lg bg-[#F5F8FC] border border-slate-200 p-2 space-y-1.5">
+                  <p className="text-[11px] text-[#0E4DA4] font-mono break-all">
+                    {window.location.origin}/?invite={lastInviteToken}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/?invite=${lastInviteToken}`;
+                      void navigator.clipboard?.writeText(url);
+                      setAddFeedback({ kind: 'ok', text: 'Invite link copied to clipboard.' });
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-[#0E4DA4] hover:bg-[#EBF2FC] cursor-pointer"
+                  >
+                    Copy Link
+                  </button>
+                </div>
               )}
             </form>
           )}

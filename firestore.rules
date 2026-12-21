@@ -1288,7 +1288,7 @@ service cloud.firestore {
     match /workspaceInvites/{inviteToken} {
       allow get: if isVerifiedUser() && isValidId(inviteToken);
       allow list: if isVerifiedUser()
-        && (existing().createdBy == request.auth.uid || existing().toUid == request.auth.uid);
+        && (existing().createdBy == request.auth.uid || ('toUid' in existing() && existing().toUid == request.auth.uid));
       allow create: if isVerifiedUser()
         && isValidId(inviteToken)
         && isValidWorkspaceInvite(incoming(), inviteToken)
