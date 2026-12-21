@@ -29,11 +29,18 @@ export interface WorkspaceMember {
 export interface WorkspaceInvite {
   id: string;
   workspaceId: string;
+  workspaceName?: string;
   channel: 'link' | 'email' | 'phone';
   target: string;
   role: WorkspaceRole;
   token: string;
   createdBy: string;
+  fromName?: string;
+  toUid?: string;
+  toName?: string;
+  departmentId?: string;
+  teamId?: string;
+  status?: 'active' | 'accepted' | 'declined' | 'revoked';
   createdAt: string;
   expiresAt: string;
   accepted: boolean;

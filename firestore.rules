@@ -369,13 +369,18 @@ service cloud.firestore {
 
     function isValidWorkspaceInvite(data, inviteToken) {
       return data.keys().hasAll(['id', 'workspaceId', 'workspaceName', 'role', 'status', 'createdBy', 'expiresAt', 'createdAt'])
-        && data.keys().hasOnly(['id', 'workspaceId', 'workspaceName', 'role', 'status', 'createdBy', 'acceptedByUid', 'acceptedAt', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'workspaceName', 'role', 'status', 'createdBy', 'fromName', 'toUid', 'toName', 'departmentId', 'teamId', 'acceptedByUid', 'acceptedAt', 'expiresAt', 'createdAt'])
         && data.id == inviteToken
         && isValidId(data.workspaceId)
         && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 100
         && data.role in ['moderator', 'member', 'guest']
-        && data.status in ['active', 'accepted', 'revoked']
+        && data.status in ['active', 'accepted', 'declined', 'revoked']
         && isValidId(data.createdBy)
+        && (!('fromName' in data) || (data.fromName is string && data.fromName.size() <= 80))
+        && (!('toUid' in data) || isValidId(data.toUid))
+        && (!('toName' in data) || (data.toName is string && data.toName.size() <= 80))
+        && (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128))
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
         && (!('acceptedByUid' in data) || isValidId(data.acceptedByUid))
         && (!('acceptedAt' in data) || data.acceptedAt is timestamp)
         && data.expiresAt is timestamp
@@ -1028,6 +1033,7 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.role == incoming().role
               && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.status == 'active'
               && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.expiresAt > request.time
+              && (!('toUid' in get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data) || get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.toUid == request.auth.uid)
               && getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.status == 'accepted'
               && getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.acceptedByUid == request.auth.uid
             )
@@ -1270,7 +1276,8 @@ service cloud.firestore {
 
     match /workspaceInvites/{inviteToken} {
       allow get: if isVerifiedUser() && isValidId(inviteToken);
-      allow list: if false;
+      allow list: if isVerifiedUser()
+        && (existing().createdBy == request.auth.uid || existing().toUid == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(inviteToken)
         && isValidWorkspaceInvite(incoming(), inviteToken)
@@ -1299,11 +1306,22 @@ service cloud.firestore {
           (
             existing().status == 'active'
             && existing().expiresAt > request.time
+            && (!('toUid' in existing()) || existing().toUid == request.auth.uid)
             && incoming().status == 'accepted'
             && incoming().acceptedByUid == request.auth.uid
             && incoming().acceptedAt == request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt'])
             && existsAfter(/databases/$(database)/documents/workspaces/$(existing().workspaceId)/members/$(request.auth.uid))
+          )
+          ||
+          (
+            existing().status == 'active'
+            && ('toUid' in existing())
+            && existing().toUid == request.auth.uid
+            && incoming().status == 'declined'
+            && incoming().acceptedByUid == request.auth.uid
+            && incoming().acceptedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt'])
           )
         );
       allow delete: if isVerifiedUser()

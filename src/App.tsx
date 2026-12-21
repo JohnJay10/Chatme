@@ -331,6 +331,9 @@ function ChatMeWorkspace() {
     workspaceId: string;
     workspaceName: string;
     role: WorkspaceRole;
+    fromName?: string;
+    departmentId?: string;
+    teamId?: string;
     expiresAtMs: number;
   } | null>(null);
   const [acceptingInvite, setAcceptingInvite] = useState(false);
@@ -1278,6 +1281,9 @@ function ChatMeWorkspace() {
             workspaceId: String(data.workspaceId || ''),
             workspaceName: String(data.workspaceName || 'Workspace'),
             role: (data.role as WorkspaceRole) || 'member',
+            fromName: typeof data.fromName === 'string' ? data.fromName : undefined,
+            departmentId: typeof data.departmentId === 'string' ? data.departmentId : undefined,
+            teamId: typeof data.teamId === 'string' ? data.teamId : undefined,
             expiresAtMs,
           });
         }
@@ -1287,6 +1293,86 @@ function ChatMeWorkspace() {
     })();
     return () => {
       cancelled = true;
+    };
+  }, [isDemoMode, fbUser]);
+
+  // Real-time Firestore listeners for incoming & outgoing workspace invite requests
+  useEffect(() => {
+    if (isDemoMode || !fbUser || !fbUser.emailVerified) return;
+    const uid = fbUser.uid;
+    const incomingMap = new Map<string, WorkspaceInvite>();
+    const outgoingMap = new Map<string, WorkspaceInvite>();
+
+    const toIso = (val: unknown, fallback = new Date().toISOString()) =>
+      typeof (val as { toDate?: () => Date } | undefined)?.toDate === 'function'
+        ? (val as { toDate: () => Date }).toDate().toISOString()
+        : typeof val === 'string'
+          ? val
+          : fallback;
+
+    const mapInviteDoc = (id: string, d: Record<string, unknown>): WorkspaceInvite => {
+      const status = (d.status as WorkspaceInvite['status']) || 'active';
+      return {
+        id,
+        token: id,
+        workspaceId: String(d.workspaceId || ''),
+        workspaceName: String(d.workspaceName || 'Team Workspace'),
+        channel: d.toUid ? 'email' : 'link',
+        target: typeof d.toName === 'string' && d.toName ? d.toName : `${window.location.origin}/?invite=${id}`,
+        role: (d.role as WorkspaceRole) || 'member',
+        createdBy: String(d.createdBy || ''),
+        fromName: typeof d.fromName === 'string' ? d.fromName : undefined,
+        toUid: typeof d.toUid === 'string' ? d.toUid : undefined,
+        toName: typeof d.toName === 'string' ? d.toName : undefined,
+        departmentId: typeof d.departmentId === 'string' ? d.departmentId : undefined,
+        teamId: typeof d.teamId === 'string' ? d.teamId : undefined,
+        status,
+        createdAt: toIso(d.createdAt),
+        expiresAt: toIso(d.expiresAt),
+        accepted: status === 'accepted',
+      };
+    };
+
+    const flushInvites = () => {
+      const merged = new Map<string, WorkspaceInvite>();
+      for (const [id, inv] of outgoingMap.entries()) merged.set(id, inv);
+      for (const [id, inv] of incomingMap.entries()) merged.set(id, inv);
+      const list = Array.from(merged.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt),
+      );
+      setEnterprise((prev) => ({
+        ...prev,
+        invites: list,
+      }));
+    };
+
+    const unsubIncoming = onSnapshot(
+      query(collection(db, 'workspaceInvites'), where('toUid', '==', uid), limit(50)),
+      (snap) => {
+        incomingMap.clear();
+        for (const invDoc of snap.docs) {
+          incomingMap.set(invDoc.id, mapInviteDoc(invDoc.id, invDoc.data() as Record<string, unknown>));
+        }
+        flushInvites();
+      },
+      () => undefined,
+    );
+
+    const unsubOutgoing = onSnapshot(
+      query(collection(db, 'workspaceInvites'), where('createdBy', '==', uid), limit(100)),
+      (snap) => {
+        outgoingMap.clear();
+        for (const invDoc of snap.docs) {
+          outgoingMap.set(invDoc.id, mapInviteDoc(invDoc.id, invDoc.data() as Record<string, unknown>));
+        }
+        flushInvites();
+      },
+      () => undefined,
+    );
+
+    return () => {
+      unsubIncoming();
+      unsubOutgoing();
     };
   }, [isDemoMode, fbUser]);
 
@@ -4553,22 +4639,71 @@ function ChatMeWorkspace() {
     }
   };
 
-  const handleAcceptWorkspaceInvite = async () => {
-    if (!pendingInvite || !fbUser || !fbUser.emailVerified || acceptingInvite) return;
-    setAcceptingInvite(true);
+  const nowInviteCheckMs = Date.now();
+  const incomingTeamInvites = enterprise.invites.filter((inv) => {
+    if (inv.accepted || (inv.status && inv.status !== 'active')) return false;
+    if (inv.toUid !== userProfile.uid) return false;
+    const exp = Date.parse(inv.expiresAt);
+    return Number.isNaN(exp) || exp > nowInviteCheckMs;
+  });
+
+  const handleRespondTeamInvite = async (
+    inv: WorkspaceInvite,
+    accept: boolean,
+  ): Promise<{ ok: boolean; message: string }> => {
+    if (isDemoMode || !fbUser || !fbUser.emailVerified) {
+      setEnterprise((prev) => ({
+        ...prev,
+        invites: prev.invites.map((item) =>
+          item.token === inv.token
+            ? { ...item, status: accept ? 'accepted' : 'declined', accepted: accept }
+            : item,
+        ),
+      }));
+      setComplianceBanner(
+        accept
+          ? `You joined ${inv.workspaceName || 'the workspace'}.`
+          : `Declined invite to ${inv.workspaceName || 'the workspace'}.`,
+      );
+      return {
+        ok: true,
+        message: accept
+          ? `Joined ${inv.workspaceName || 'workspace'}.`
+          : 'Invite declined.',
+      };
+    }
+
     try {
+      if (!accept) {
+        await updateDoc(doc(db, 'workspaceInvites', inv.token), {
+          status: 'declined',
+          acceptedByUid: fbUser.uid,
+          acceptedAt: serverTimestamp(),
+        });
+        setEnterprise((prev) => ({
+          ...prev,
+          invites: prev.invites.map((item) =>
+            item.token === inv.token ? { ...item, status: 'declined', accepted: false } : item,
+          ),
+        }));
+        setComplianceBanner(`Declined invite to ${inv.workspaceName || 'workspace'}.`);
+        return { ok: true, message: 'Invite declined.' };
+      }
+
       const batch = writeBatch(db);
-      const memberRef = doc(db, 'workspaces', pendingInvite.workspaceId, 'members', fbUser.uid);
-      const wsRef = doc(db, 'workspaces', pendingInvite.workspaceId);
-      const invRef = doc(db, 'workspaceInvites', pendingInvite.token);
+      const memberRef = doc(db, 'workspaces', inv.workspaceId, 'members', fbUser.uid);
+      const wsRef = doc(db, 'workspaces', inv.workspaceId);
+      const invRef = doc(db, 'workspaceInvites', inv.token);
 
       batch.set(memberRef, {
         uid: fbUser.uid,
         displayName: userProfile.displayName.slice(0, 80),
         email: userProfile.email.slice(0, 254),
-        role: pendingInvite.role,
+        role: inv.role === 'moderator' || inv.role === 'guest' ? inv.role : 'member',
         status: 'active',
-        inviteToken: pendingInvite.token,
+        ...(inv.departmentId ? { departmentId: inv.departmentId } : {}),
+        ...(inv.teamId ? { teamId: inv.teamId } : {}),
+        inviteToken: inv.token,
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -4583,14 +4718,73 @@ function ChatMeWorkspace() {
       });
       await batch.commit();
 
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.delete('invite');
-      window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
-      setPendingInvite(null);
+      setEnterprise((prev) => ({
+        ...prev,
+        invites: prev.invites.map((item) =>
+          item.token === inv.token ? { ...item, status: 'accepted', accepted: true } : item,
+        ),
+      }));
       setActiveTab('workspaces');
-      setComplianceBanner(`You joined ${pendingInvite.workspaceName}.`);
+      setComplianceBanner(`You joined ${inv.workspaceName || 'the workspace'}!`);
+      return { ok: true, message: `You joined ${inv.workspaceName || 'the workspace'}!` };
     } catch {
-      setComplianceBanner('Could not join workspace. The invite link may have expired or already been used.');
+      const msg =
+        'Could not respond to invite. It may have expired, or the latest Firestore rules may not be deployed yet.';
+      setComplianceBanner(msg);
+      return { ok: false, message: msg };
+    }
+  };
+
+  const handleRevokeTeamInvite = async (inv: WorkspaceInvite) => {
+    setEnterprise((prev) => ({
+      ...prev,
+      invites: prev.invites.map((item) =>
+        item.token === inv.token ? { ...item, status: 'revoked', accepted: false } : item,
+      ),
+    }));
+    if (!isDemoMode && fbUser && fbUser.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'workspaceInvites', inv.token), {
+          status: 'revoked',
+        });
+      } catch {
+        setComplianceBanner(
+          'Could not cancel invite on server. Make sure the latest Firestore rules are deployed.',
+        );
+      }
+    }
+  };
+
+  const handleAcceptWorkspaceInvite = async () => {
+    if (!pendingInvite || !fbUser || !fbUser.emailVerified || acceptingInvite) return;
+    setAcceptingInvite(true);
+    try {
+      const res = await handleRespondTeamInvite(
+        {
+          id: pendingInvite.token,
+          token: pendingInvite.token,
+          workspaceId: pendingInvite.workspaceId,
+          workspaceName: pendingInvite.workspaceName,
+          channel: 'link',
+          target: window.location.href,
+          role: pendingInvite.role,
+          createdBy: '',
+          fromName: pendingInvite.fromName,
+          departmentId: pendingInvite.departmentId,
+          teamId: pendingInvite.teamId,
+          status: 'active',
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(pendingInvite.expiresAtMs).toISOString(),
+          accepted: false,
+        },
+        true,
+      );
+      if (res.ok) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('invite');
+        window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+        setPendingInvite(null);
+      }
     } finally {
       setAcceptingInvite(false);
     }
@@ -4615,7 +4809,8 @@ function ChatMeWorkspace() {
               Join {pendingInvite.workspaceName}
             </p>
             <p className="text-[11px] text-slate-600 truncate">
-              Invited as <span className="capitalize font-semibold">{pendingInvite.role}</span>
+              {pendingInvite.fromName ? `${pendingInvite.fromName} invited you as ` : 'Invited as '}
+              <span className="capitalize font-semibold">{pendingInvite.role}</span>
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -4632,7 +4827,7 @@ function ChatMeWorkspace() {
               onClick={() => void handleAcceptWorkspaceInvite()}
               className="h-8 px-3 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
             >
-              {acceptingInvite ? 'Joining...' : 'Join Workspace'}
+              {acceptingInvite ? 'Joining...' : 'Accept'}
             </button>
           </div>
         </div>
@@ -4675,6 +4870,9 @@ function ChatMeWorkspace() {
         channels={workspaceChannels}
         members={enterprise.members}
         invites={enterprise.invites}
+        incomingTeamInvites={incomingTeamInvites}
+        onRespondTeamInvite={handleRespondTeamInvite}
+        onRevokeTeamInvite={handleRevokeTeamInvite}
         focusMode={enterprise.focusMode}
         hasPinConfigured={Boolean(appLockConfig)}
         openWorkItemsCount={openWorkItemsCount}
@@ -4914,13 +5112,16 @@ function ChatMeWorkspace() {
         }}
         onAddMember={async (input) => {
           if (!enterprise.workspace) return { ok: false, message: 'No active workspace selected.' };
-          const wsId = enterprise.workspace.id;
+          const ws = enterprise.workspace;
+          const wsId = ws.id;
           let resolvedUid = input.uid?.trim();
           let matchedAccount = Boolean(resolvedUid);
           let resolvedName = input.displayName.trim();
           const normalizedEmail = input.email ? normalizeEmail(input.email) : '';
+          const safeRole: 'moderator' | 'member' | 'guest' =
+            input.role === 'moderator' || input.role === 'guest' ? input.role : 'member';
 
-          // Look up registered ChatMe account by email hash so the teammate gets live access
+          // Look up registered ChatMe account by email hash so we can send an in-app invite request
           if (!resolvedUid && normalizedEmail && !isDemoMode && fbUser && fbUser.emailVerified) {
             try {
               const emailHash = await hashEmailForIndex(normalizedEmail);
@@ -4930,91 +5131,148 @@ function ChatMeWorkspace() {
                 resolvedUid = String(idx.uid || '').trim() || undefined;
                 if (resolvedUid) {
                   matchedAccount = true;
-                  if (!resolvedName && idx.displayName) {
+                  if (idx.displayName) {
                     resolvedName = String(idx.displayName);
                   }
                 }
               }
             } catch {
-              // Fall back to placeholder ID if lookup unavailable
+              return {
+                ok: false,
+                matchedAccount: false,
+                message: 'Could not look up that email right now. Please try again or use Invite Link.',
+              };
             }
           }
-
-          const newMember = buildWorkspaceMemberRecord({
-            ...input,
-            uid: resolvedUid,
-            displayName: resolvedName || input.displayName,
-            email: normalizedEmail || input.email,
-          });
-          let updatedWs = enterprise.workspace;
-          const nextMemberIds = Array.from(
-            new Set([...(updatedWs.memberIds || [updatedWs.ownerUid]), newMember.uid]),
-          ).slice(0, 200);
-          updatedWs = { ...updatedWs, memberIds: nextMemberIds };
-          if (input.teamId) {
-            const targetTeam = updatedWs.teams.find((t) => t.id === input.teamId);
-            if (targetTeam && !targetTeam.memberUids.includes(newMember.uid)) {
-              updatedWs = toggleMemberInTeam(updatedWs, input.teamId, newMember.uid);
-            }
-          }
-          setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
-          setEnterprise((prev) => {
-            const exists = prev.members.some((m) => m.uid === newMember.uid);
-            const nextMembers = exists
-              ? prev.members.map((m) => (m.uid === newMember.uid ? newMember : m))
-              : [...prev.members, newMember];
-            return {
-              ...prev,
-              workspace: updatedWs,
-              members: nextMembers,
-              membersByWorkspace: {
-                ...(prev.membersByWorkspace || {}),
-                [wsId]: nextMembers,
-              },
-            };
-          });
-          appendAuditLog('workspace.member.added', newMember.displayName, `Role: ${newMember.role}`);
 
           if (!isDemoMode && fbUser && fbUser.emailVerified) {
-            try {
-              const batch = writeBatch(db);
-              batch.set(doc(db, 'workspaces', wsId, 'members', newMember.uid), {
-                uid: newMember.uid,
-                displayName: newMember.displayName.slice(0, 80),
-                ...(newMember.email ? { email: newMember.email.slice(0, 254) } : {}),
-                role: newMember.role,
-                status: 'active',
-                ...(newMember.departmentId ? { departmentId: newMember.departmentId } : {}),
-                ...(newMember.teamId ? { teamId: newMember.teamId } : {}),
-                ...(newMember.expiresAt
-                  ? { expiresAt: Timestamp.fromDate(new Date(newMember.expiresAt)) }
-                  : {}),
-                joinedAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              batch.update(doc(db, 'workspaces', wsId), {
-                memberIds: arrayUnion(newMember.uid),
-                ...(input.teamId ? { teams: updatedWs.teams.slice(0, 100) } : {}),
-                updatedAt: serverTimestamp(),
-              });
-              await batch.commit();
-            } catch {
-              // Keep local state updated
+            if (!resolvedUid) {
+              return {
+                ok: false,
+                matchedAccount: false,
+                message:
+                  'No ChatMe account matched that email yet. Ask them to sign in once, or switch to Invite Link.',
+              };
             }
-            if (matchedAccount) {
+            if (resolvedUid === fbUser.uid || enterprise.members.some((m) => m.uid === resolvedUid)) {
               return {
                 ok: true,
                 matchedAccount: true,
-                message: `Linked ${newMember.displayName}'s ChatMe account. They can now see this workspace, teams, and work live.`,
+                message: `${resolvedName || 'This user'} is already in ${ws.name}.`,
               };
             }
+            const alreadyPending = enterprise.invites.some(
+              (inv) =>
+                inv.workspaceId === wsId &&
+                inv.toUid === resolvedUid &&
+                !inv.accepted &&
+                inv.status === 'active',
+            );
+            if (alreadyPending) {
+              return {
+                ok: true,
+                matchedAccount: true,
+                message: `An invite request is already pending for ${resolvedName || 'this user'}.`,
+              };
+            }
+
+            const randBytes = globalThis.crypto.getRandomValues(new Uint8Array(9));
+            const token = `join_${Array.from(randBytes)
+              .map((b) => b.toString(16).padStart(2, '0'))
+              .join('')}`;
+            const nowMs = Date.now();
+            const days = Math.max(1, input.guestDays || 7);
+            const displayLabel = (resolvedName || input.displayName || 'Teammate').slice(0, 80);
+
+            try {
+              await setDoc(doc(db, 'workspaceInvites', token), {
+                id: token,
+                workspaceId: wsId,
+                workspaceName: ws.name.slice(0, 100),
+                role: safeRole,
+                status: 'active',
+                createdBy: fbUser.uid,
+                fromName: userProfile.displayName.slice(0, 80),
+                toUid: resolvedUid,
+                toName: displayLabel,
+                ...(input.departmentId ? { departmentId: input.departmentId.slice(0, 128) } : {}),
+                ...(input.teamId ? { teamId: input.teamId.slice(0, 128) } : {}),
+                expiresAt: Timestamp.fromDate(new Date(nowMs + days * 86400_000)),
+                createdAt: serverTimestamp(),
+              });
+            } catch {
+              return {
+                ok: false,
+                matchedAccount: false,
+                message:
+                  'Could not send invite request. Please deploy the latest Firestore rules in Firebase and try again.',
+              };
+            }
+
+            const localInv: WorkspaceInvite = {
+              id: token,
+              token,
+              workspaceId: wsId,
+              workspaceName: ws.name,
+              channel: 'email',
+              target: displayLabel,
+              role: safeRole,
+              createdBy: fbUser.uid,
+              fromName: userProfile.displayName,
+              toUid: resolvedUid,
+              toName: displayLabel,
+              departmentId: input.departmentId,
+              teamId: input.teamId,
+              status: 'active',
+              createdAt: new Date(nowMs).toISOString(),
+              expiresAt: new Date(nowMs + days * 86400_000).toISOString(),
+              accepted: false,
+            };
+            setEnterprise((prev) => ({
+              ...prev,
+              invites: [localInv, ...prev.invites.filter((i) => i.token !== token)],
+            }));
+            appendAuditLog('workspace.invite.sent', displayLabel, `Invite request sent (${safeRole})`);
             return {
               ok: true,
-              matchedAccount: false,
-              message: `Added ${newMember.displayName}, but no ChatMe account matched that email yet. Ask them to sign in once, or send an Invite Link.`,
+              matchedAccount: true,
+              message: `Invite request sent to ${displayLabel}! They'll see Accept / Decline in Chats & Teams.`,
             };
           }
-          return { ok: true, matchedAccount: true };
+
+          // Demo mode: create a pending invite request so the UX matches live mode
+          const demoToken = makeClientId('inv');
+          const demoNow = Date.now();
+          const demoTargetUid = resolvedUid || makeClientId('demo_user');
+          const demoLabel = resolvedName || input.displayName || 'Teammate';
+          const demoInvite: WorkspaceInvite = {
+            id: demoToken,
+            token: demoToken,
+            workspaceId: wsId,
+            workspaceName: ws.name,
+            channel: 'email',
+            target: demoLabel,
+            role: safeRole,
+            createdBy: userProfile.uid,
+            fromName: userProfile.displayName,
+            toUid: demoTargetUid,
+            toName: demoLabel,
+            departmentId: input.departmentId,
+            teamId: input.teamId,
+            status: 'active',
+            createdAt: new Date(demoNow).toISOString(),
+            expiresAt: new Date(demoNow + 7 * 86400_000).toISOString(),
+            accepted: false,
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            invites: [demoInvite, ...prev.invites],
+          }));
+          return {
+            ok: true,
+            matchedAccount,
+            message: `Invite request sent to ${demoLabel} (Pending acceptance).`,
+          };
         }}
         onRemoveMember={(memberUid) => {
           if (!enterprise.workspace || memberUid === userProfile.uid) return;
@@ -5058,7 +5316,7 @@ function ChatMeWorkspace() {
             void batch.commit().catch(() => undefined);
           }
         }}
-        onSendInvite={(channel, target, role: WorkspaceRole, guestDays) => {
+        onSendInvite={async (channel, target, role: WorkspaceRole, guestDays) => {
           const randBytes = globalThis.crypto.getRandomValues(new Uint8Array(9));
           const token = `join_${Array.from(randBytes)
             .map((b) => b.toString(16).padStart(2, '0'))
@@ -5067,35 +5325,47 @@ function ChatMeWorkspace() {
           const safeInviteRole: 'moderator' | 'member' | 'guest' =
             role === 'moderator' || role === 'guest' ? role : 'member';
           const invite: WorkspaceInvite = {
-            id: makeClientId('inv'),
+            id: token,
             workspaceId: enterprise.workspace?.id || 'personal',
+            workspaceName: enterprise.workspace?.name || 'Workspace',
             channel,
             target: target || `${window.location.origin}/?invite=${token}`,
             role: safeInviteRole,
             token,
             createdBy: userProfile.uid,
+            fromName: userProfile.displayName,
+            status: 'active',
             createdAt: new Date(nowMs).toISOString(),
             expiresAt: new Date(nowMs + guestDays * 86400_000).toISOString(),
             accepted: false,
           };
-          setEnterprise((prev) => ({
-            ...prev,
-            invites: [invite, ...prev.invites],
-          }));
-          appendAuditLog('workspace.invite.sent', invite.target, `Role: ${safeInviteRole} via ${channel}`);
 
           if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace) {
-            void setDoc(doc(db, 'workspaceInvites', token), {
-              id: token,
-              workspaceId: enterprise.workspace.id,
-              workspaceName: enterprise.workspace.name.slice(0, 100),
-              role: safeInviteRole,
-              status: 'active',
-              createdBy: fbUser.uid,
-              expiresAt: Timestamp.fromDate(new Date(nowMs + Math.max(1, guestDays) * 86400_000)),
-              createdAt: serverTimestamp(),
-            }).catch(() => undefined);
+            try {
+              await setDoc(doc(db, 'workspaceInvites', token), {
+                id: token,
+                workspaceId: enterprise.workspace.id,
+                workspaceName: enterprise.workspace.name.slice(0, 100),
+                role: safeInviteRole,
+                status: 'active',
+                createdBy: fbUser.uid,
+                fromName: userProfile.displayName.slice(0, 80),
+                expiresAt: Timestamp.fromDate(new Date(nowMs + Math.max(1, guestDays) * 86400_000)),
+                createdAt: serverTimestamp(),
+              });
+            } catch {
+              setComplianceBanner(
+                'Could not save invite link. Please deploy the latest Firestore rules in Firebase.',
+              );
+              return null;
+            }
           }
+
+          setEnterprise((prev) => ({
+            ...prev,
+            invites: [invite, ...prev.invites.filter((i) => i.token !== token)],
+          }));
+          appendAuditLog('workspace.invite.sent', invite.target, `Role: ${safeInviteRole} via ${channel}`);
           return invite;
         }}
         onOpenFocusMode={() => setFocusModalOpen(true)}

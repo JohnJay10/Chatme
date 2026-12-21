@@ -5,10 +5,13 @@ import {
   Building2,
   Check,
   Clock,
+  Hash,
   Lock,
   LogOut,
+  Megaphone,
   MessageSquare,
   Moon,
+  Plus,
   Search,
   ShieldCheck,
   Smartphone,
@@ -121,7 +124,18 @@ interface SidebarProps {
     guestDays?: number;
   }) => Promise<{ ok: boolean; matchedAccount?: boolean; message?: string } | void> | void;
   onRemoveMember: (memberUid: string) => void;
-  onSendInvite: (channel: 'link' | 'email' | 'phone', target: string, role: WorkspaceRole, guestDays: number) => WorkspaceInvite;
+  onSendInvite: (
+    channel: 'link' | 'email' | 'phone',
+    target: string,
+    role: WorkspaceRole,
+    guestDays: number,
+  ) => Promise<WorkspaceInvite | null> | WorkspaceInvite;
+  incomingTeamInvites?: WorkspaceInvite[];
+  onRespondTeamInvite?: (
+    invite: WorkspaceInvite,
+    accept: boolean,
+  ) => Promise<{ ok: boolean; message: string } | void> | void;
+  onRevokeTeamInvite?: (invite: WorkspaceInvite) => Promise<void> | void;
   onOpenFocusMode: () => void;
   onOpenSecurityModal: () => void;
   onOpenAdminConsole: () => void;
@@ -180,6 +194,9 @@ export function Sidebar({
   onAddMember,
   onRemoveMember,
   onSendInvite,
+  incomingTeamInvites = [],
+  onRespondTeamInvite,
+  onRevokeTeamInvite,
   onOpenFocusMode,
   onOpenSecurityModal,
   onOpenAdminConsole,
@@ -192,6 +209,7 @@ export function Sidebar({
   const [requestFeedback, setRequestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [busyTeamInviteToken, setBusyTeamInviteToken] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(user.displayName);
   const [about, setAbout] = useState(user.about);
@@ -472,6 +490,11 @@ export function Sidebar({
           >
             <Building2 className="w-3.5 h-3.5 shrink-0" />
             <span>Teams</span>
+            {incomingTeamInvites.length > 0 && (
+              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                {incomingTeamInvites.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -558,6 +581,9 @@ export function Sidebar({
             onAddMember={onAddMember}
             onRemoveMember={onRemoveMember}
             onSendInvite={onSendInvite}
+            incomingTeamInvites={incomingTeamInvites}
+            onRespondTeamInvite={onRespondTeamInvite}
+            onRevokeTeamInvite={onRevokeTeamInvite}
             onOpenFocusMode={onOpenFocusMode}
             onOpenSecurityModal={onOpenSecurityModal}
             onOpenAdminConsole={onOpenAdminConsole}
@@ -595,27 +621,217 @@ export function Sidebar({
             </div>
           </div>
         )}
-        {activeTab === 'chats' && (
+        {activeTab === 'chats' && (() => {
+          const matchingChannels = channels.filter((ch) => {
+            if (!q) return true;
+            const wsName = workspaces.find((w) => w.id === ch.workspaceId)?.name || workspace?.name || '';
+            const teamNames = (workspaces.find((w) => w.id === ch.workspaceId)?.teams || [])
+              .map((t) => t.name)
+              .join(' ');
+            return (
+              ch.name.toLowerCase().includes(q) ||
+              ch.topic.toLowerCase().includes(q) ||
+              wsName.toLowerCase().includes(q) ||
+              teamNames.toLowerCase().includes(q)
+            );
+          });
+          const matchingOtherWorkspaces = workspaces.filter((ws) => {
+            if (workspace && ws.id === workspace.id) return false;
+            if (!q) return true;
+            return (
+              ws.name.toLowerCase().includes(q) ||
+              ws.teams.some((t) => t.name.toLowerCase().includes(q))
+            );
+          });
+          const hasTeamsSection =
+            workspaces.length > 0 && (matchingChannels.length > 0 || matchingOtherWorkspaces.length > 0 || !q);
+
+          return (
           <div>
+            {incomingTeamInvites.length > 0 && (
+              <div className="p-3 border-b border-[#0E4DA4]/15 bg-[#F5F8FC] space-y-2">
+                <p className="text-[11px] font-bold text-[#0E4DA4]">
+                  Team Invite Requests ({incomingTeamInvites.length})
+                </p>
+                {incomingTeamInvites.map((inv) => (
+                  <div
+                    key={inv.token}
+                    className="rounded-xl border border-[#0E4DA4]/20 bg-white p-2.5 space-y-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {inv.workspaceName || 'Team Workspace'}
+                      </p>
+                      <p className="text-[11px] text-slate-600 truncate">
+                        {inv.fromName ? `${inv.fromName} invited you as ` : 'Invited as '}
+                        <span className="capitalize font-semibold">{inv.role}</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={busyTeamInviteToken === inv.token}
+                        onClick={async () => {
+                          if (!onRespondTeamInvite) return;
+                          setBusyTeamInviteToken(inv.token);
+                          try {
+                            await onRespondTeamInvite(inv, true);
+                          } finally {
+                            setBusyTeamInviteToken(null);
+                          }
+                        }}
+                        className="flex-1 h-8 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
+                      >
+                        {busyTeamInviteToken === inv.token ? 'Joining...' : 'Accept'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyTeamInviteToken === inv.token}
+                        onClick={async () => {
+                          if (!onRespondTeamInvite) return;
+                          setBusyTeamInviteToken(inv.token);
+                          try {
+                            await onRespondTeamInvite(inv, false);
+                          } finally {
+                            setBusyTeamInviteToken(null);
+                          }
+                        }}
+                        className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {hasTeamsSection && (
+              <section aria-label="Teams and channels" className="border-b border-slate-200/80">
+                <div className="px-4 py-2 flex items-center justify-between bg-[#F8FAFC]">
+                  <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                    Teams &amp; Channels
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTab('workspaces')}
+                    className="text-[11px] font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Manage
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {matchingChannels.map((ch) => {
+                    const isSelected = ch.id === activeChannelId;
+                    const wsName = workspace?.name || 'Workspace';
+                    const teamLabels = workspace?.teams
+                      .filter((t) => !ch.teamId || t.id === ch.teamId)
+                      .map((t) => t.name)
+                      .slice(0, 2);
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => onSelectChannel(ch.id)}
+                        className={`w-full px-4 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer min-h-[54px] ${
+                          isSelected ? 'bg-[#EBF2FC]' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="w-9 h-9 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] inline-flex items-center justify-center shrink-0">
+                          {ch.kind === 'announcement' ? (
+                            <Megaphone className="w-4 h-4" />
+                          ) : ch.kind === 'private' ? (
+                            <Lock className="w-4 h-4" />
+                          ) : (
+                            <Hash className="w-4 h-4" />
+                          )}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-display text-sm font-semibold text-slate-900 truncate">
+                              #{ch.name}
+                            </span>
+                            <span className="text-[10px] font-medium text-[#0E4DA4] truncate max-w-[110px]">
+                              {wsName}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {teamLabels && teamLabels.length > 0
+                              ? `Teams: ${teamLabels.join(', ')}`
+                              : ch.topic || 'Team channel'}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {matchingOtherWorkspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectWorkspace(ws.id);
+                        onChangeTab('workspaces');
+                      }}
+                      className="w-full px-4 py-2.5 flex items-center gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer min-h-[54px]"
+                    >
+                      <span className="w-9 h-9 rounded-xl bg-slate-100 text-[#0E4DA4] inline-flex items-center justify-center shrink-0">
+                        <Building2 className="w-4 h-4" />
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <span className="font-display text-sm font-semibold text-slate-900 truncate block">
+                          {ws.name}
+                        </span>
+                        <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {ws.teams.length > 0
+                            ? `Teams: ${ws.teams.map((t) => t.name).join(', ')}`
+                            : `${ws.departments.length} dept · Open workspace`}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {(filteredConversations.length > 0 || hasTeamsSection) && (
+              <div className="px-4 py-2 bg-[#F8FAFC] flex items-center justify-between border-b border-slate-100">
+                <span className="text-[11px] font-bold text-slate-600">Direct Messages</span>
+              </div>
+            )}
+
             <div className="divide-y divide-slate-100">
-              {filteredConversations.length === 0 && matchingMessages.length === 0 ? (
+              {filteredConversations.length === 0 &&
+              matchingMessages.length === 0 &&
+              matchingChannels.length === 0 &&
+              matchingOtherWorkspaces.length === 0 ? (
                 <div className="px-6 py-12 text-center">
                   <p className="text-sm font-semibold text-slate-700 mb-1">
-                    {q ? 'No matching chats or messages' : 'No conversations yet'}
+                    {q ? 'No matching chats or teams' : 'No conversations yet'}
                   </p>
                   <p className="text-xs text-slate-500 mb-4">
                     {q
                       ? 'Try another keyword or clear your search.'
-                      : 'Open Contacts to discover registered ChatMe users and send a request.'}
+                      : 'Open People to start a chat or Teams to create your first workspace.'}
                   </p>
                   {!q && (
-                    <button
-                      type="button"
-                      onClick={() => onChangeTab('contacts')}
-                      className="px-4 py-2 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] transition-colors cursor-pointer"
-                    >
-                      Discover Users
-                    </button>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onChangeTab('contacts')}
+                        className="px-3.5 py-2 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] transition-colors cursor-pointer"
+                      >
+                        Discover Users
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeTab('workspaces')}
+                        className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-[#0E4DA4] text-xs font-semibold hover:bg-[#F5F8FC] transition-colors cursor-pointer"
+                      >
+                        Create Team
+                      </button>
+                    </div>
                   )}
                 </div>
               ) : (
@@ -714,7 +930,8 @@ export function Sidebar({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'contacts' && (
           <div className="p-4 space-y-5">
@@ -1261,7 +1478,14 @@ export function Sidebar({
             activeTab === 'workspaces' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <Building2 className="w-4 h-4" />
+          <span className="relative inline-flex items-center justify-center">
+            <Building2 className="w-4 h-4" />
+            {incomingTeamInvites.length > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+                {incomingTeamInvites.length}
+              </span>
+            )}
+          </span>
           <span>Teams</span>
         </button>
 

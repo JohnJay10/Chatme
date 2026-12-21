@@ -73,7 +73,13 @@ interface WorkspacesPanelProps {
     target: string,
     role: WorkspaceRole,
     guestDays: number,
-  ) => WorkspaceInvite;
+  ) => Promise<WorkspaceInvite | null> | WorkspaceInvite;
+  incomingTeamInvites?: WorkspaceInvite[];
+  onRespondTeamInvite?: (
+    invite: WorkspaceInvite,
+    accept: boolean,
+  ) => Promise<{ ok: boolean; message: string } | void> | void;
+  onRevokeTeamInvite?: (invite: WorkspaceInvite) => Promise<void> | void;
   onOpenFocusMode: () => void;
   onOpenSecurityModal: () => void;
   onOpenAdminConsole: () => void;
@@ -103,6 +109,9 @@ export function WorkspacesPanel({
   onAddMember,
   onRemoveMember,
   onSendInvite,
+  incomingTeamInvites = [],
+  onRespondTeamInvite,
+  onRevokeTeamInvite,
   onOpenFocusMode,
   onOpenSecurityModal,
   onOpenAdminConsole,
@@ -123,7 +132,7 @@ export function WorkspacesPanel({
   const [chDeptId, setChDeptId] = useState('');
 
   const [showPeopleDrawer, setShowPeopleDrawer] = useState(false);
-  const [peopleTab, setPeopleTab] = useState<'create' | 'contacts' | 'invite'>('create');
+  const [peopleTab, setPeopleTab] = useState<'create' | 'contacts' | 'invite'>('contacts');
   const [personName, setPersonName] = useState('');
   const [personEmail, setPersonEmail] = useState('');
   const [personPhone, setPersonPhone] = useState('');
@@ -138,6 +147,7 @@ export function WorkspacesPanel({
   const [guestDays, setGuestDays] = useState(7);
   const [lastInviteToken, setLastInviteToken] = useState<string | null>(null);
   const [addingPerson, setAddingPerson] = useState(false);
+  const [busyInviteId, setBusyInviteId] = useState<string | null>(null);
   const [addFeedback, setAddFeedback] = useState<{
     kind: 'ok' | 'warn';
     text: string;
@@ -197,49 +207,55 @@ export function WorkspacesPanel({
 
   const handleAddPersonSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!personName.trim() || addingPerson) return;
+    if ((!personEmail.trim() && !personName.trim()) || addingPerson) return;
     setAddingPerson(true);
     setAddFeedback(null);
     try {
       const res = await onAddMember({
-        displayName: personName.trim(),
+        displayName: personName.trim() || personEmail.trim().split('@')[0] || 'Teammate',
         email: personEmail.trim() || undefined,
         phone: personPhone.trim() || undefined,
-        role: personRole,
+        role: personRole === 'admin' ? 'member' : personRole,
         departmentId: personDeptId || undefined,
         teamId: personTeamId || undefined,
         guestDays: personGuestDays,
       });
-      setPersonName('');
-      setPersonEmail('');
-      setPersonPhone('');
-      setPersonRole('member');
-      setPersonDeptId('');
-      setPersonTeamId('');
+      if (res && res.ok) {
+        setPersonName('');
+        setPersonEmail('');
+        setPersonPhone('');
+        setPersonRole('member');
+        setPersonDeptId('');
+        setPersonTeamId('');
+      }
       if (res && res.message) {
-        setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
-        if (res.matchedAccount) {
-          setShowPeopleDrawer(false);
-        }
-      } else {
-        setShowPeopleDrawer(false);
+        setAddFeedback({ kind: res.ok ? 'ok' : 'warn', text: res.message });
       }
     } finally {
       setAddingPerson(false);
     }
   };
 
-  const handleInviteSubmit = (e: FormEvent) => {
+  const handleInviteSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (inviteMethod !== 'link' && !inviteTarget.trim()) return;
-    const inv = onSendInvite(
+    setAddFeedback(null);
+    const inv = await onSendInvite(
       inviteMethod,
       inviteMethod === 'link' ? 'Shareable workspace link' : inviteTarget.trim(),
       inviteRole,
       guestDays,
     );
-    setLastInviteToken(inv.token);
-    setInviteTarget('');
+    if (inv) {
+      setLastInviteToken(inv.token);
+      setInviteTarget('');
+      setAddFeedback({ kind: 'ok', text: 'Invite link created. Share it so your teammate can join.' });
+    } else {
+      setAddFeedback({
+        kind: 'warn',
+        text: 'Could not save invite link. Make sure the latest Firestore rules are deployed.',
+      });
+    }
   };
 
   const handleCreateDepartmentSubmit = (e: FormEvent) => {
@@ -332,10 +348,83 @@ export function WorkspacesPanel({
     </section>
   );
 
+  const sentPendingInvites = workspace
+    ? invites.filter(
+        (inv) =>
+          inv.workspaceId === workspace.id &&
+          !inv.accepted &&
+          (inv.status === 'active' || inv.status === undefined),
+      )
+    : [];
+
+  const pendingToUids = new Set(
+    sentPendingInvites.map((inv) => inv.toUid).filter((x): x is string => Boolean(x)),
+  );
+
+  const renderIncomingInvites = () =>
+    incomingTeamInvites.length > 0 ? (
+      <section aria-label="Incoming team invites" className="space-y-2">
+        <h3 className="text-xs font-bold text-[#0E4DA4]">
+          Team Invite Requests ({incomingTeamInvites.length})
+        </h3>
+        {incomingTeamInvites.map((inv) => (
+          <div
+            key={inv.token}
+            className="rounded-2xl border border-[#0E4DA4]/25 bg-[#F5F8FC] p-3 space-y-2"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-900 truncate">
+                {inv.workspaceName || 'Team Workspace'}
+              </p>
+              <p className="text-[11px] text-slate-600 truncate">
+                {inv.fromName ? `${inv.fromName} invited you as ` : 'Invited as '}
+                <span className="capitalize font-semibold">{inv.role}</span>
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busyInviteId === inv.token}
+                onClick={async () => {
+                  if (!onRespondTeamInvite) return;
+                  setBusyInviteId(inv.token);
+                  try {
+                    await onRespondTeamInvite(inv, true);
+                  } finally {
+                    setBusyInviteId(null);
+                  }
+                }}
+                className="flex-1 h-8 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 cursor-pointer"
+              >
+                {busyInviteId === inv.token ? 'Joining...' : 'Accept'}
+              </button>
+              <button
+                type="button"
+                disabled={busyInviteId === inv.token}
+                onClick={async () => {
+                  if (!onRespondTeamInvite) return;
+                  setBusyInviteId(inv.token);
+                  try {
+                    await onRespondTeamInvite(inv, false);
+                  } finally {
+                    setBusyInviteId(null);
+                  }
+                }}
+                className="h-8 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        ))}
+      </section>
+    ) : null;
+
   // Clean Empty State when real user has not created an organization yet
   if (!workspace || workspaces.length === 0) {
     return (
       <div className="p-4 space-y-5">
+        {renderIncomingInvites()}
         <section
           aria-label="Create your first organization"
           className="rounded-2xl border border-[#0E4DA4]/20 bg-[#F5F8FC] p-4 space-y-3"
@@ -407,6 +496,7 @@ export function WorkspacesPanel({
 
   return (
     <div className="p-4 space-y-5">
+      {renderIncomingInvites()}
       {/* Workspace Header & Switcher */}
       <section aria-label="Organization workspace" className="rounded-2xl border border-slate-200 bg-[#F5F8FC] p-3.5 space-y-3">
         <div className="flex items-start justify-between gap-2">
@@ -529,15 +619,18 @@ export function WorkspacesPanel({
           <div className="grid grid-cols-3 gap-1 p-1 bg-[#F5F8FC] rounded-xl">
             {(
               [
-                { id: 'create', label: 'Create Person' },
-                { id: 'contacts', label: 'From Contacts' },
+                { id: 'contacts', label: 'Contacts' },
+                { id: 'create', label: 'By Email' },
                 { id: 'invite', label: 'Invite Link' },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setPeopleTab(t.id)}
+                onClick={() => {
+                  setPeopleTab(t.id);
+                  setAddFeedback(null);
+                }}
                 className={`h-8 rounded-lg text-[11px] font-semibold cursor-pointer ${
                   peopleTab === t.id ? 'bg-white text-[#0E4DA4] shadow-2xs' : 'text-slate-600'
                 }`}
@@ -563,42 +656,31 @@ export function WorkspacesPanel({
           {peopleTab === 'create' && (
             <form onSubmit={handleAddPersonSubmit} className="space-y-2">
               <input
-                type="text"
+                type="email"
                 required
+                aria-label="Person email"
+                value={personEmail}
+                onChange={(e) => setPersonEmail(e.target.value)}
+                placeholder="Teammate's ChatMe Gmail"
+                className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+              />
+              <input
+                type="text"
                 aria-label="Person full name"
                 value={personName}
                 onChange={(e) => setPersonName(e.target.value)}
-                placeholder="Full name"
+                placeholder="Name (optional)"
                 className="w-full h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
               />
               <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="email"
-                  aria-label="Person email"
-                  value={personEmail}
-                  onChange={(e) => setPersonEmail(e.target.value)}
-                  placeholder="Email (optional)"
-                  className="h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
-                />
-                <input
-                  type="tel"
-                  aria-label="Person phone"
-                  value={personPhone}
-                  onChange={(e) => setPersonPhone(e.target.value)}
-                  placeholder="Phone (optional)"
-                  className="h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
                 <select
                   aria-label="New member role"
-                  value={personRole}
+                  value={personRole === 'admin' ? 'member' : personRole}
                   onChange={(e) => setPersonRole(e.target.value as WorkspaceRole)}
                   className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
                 >
                   <option value="member">Member</option>
                   <option value="moderator">Moderator</option>
-                  <option value="admin">Admin</option>
                   <option value="guest">Guest (Auto-Expires)</option>
                 </select>
                 {personRole === 'guest' ? (
@@ -644,7 +726,7 @@ export function WorkspacesPanel({
                 </select>
               )}
               <p className="text-[11px] text-slate-500">
-                Enter their ChatMe Gmail to link their account so they see this workspace, teams, and work live.
+                Enter their ChatMe Gmail to send an invite request. They join as soon as they tap Accept.
               </p>
               <button
                 type="submit"
@@ -652,7 +734,7 @@ export function WorkspacesPanel({
                 className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                {addingPerson ? 'Linking account...' : 'Add Person to Workspace'}
+                {addingPerson ? 'Sending invite...' : 'Send Invite Request'}
               </button>
             </form>
           )}
@@ -661,65 +743,101 @@ export function WorkspacesPanel({
             <div className="space-y-2 max-h-56 overflow-y-auto">
               {availableContacts.length === 0 && availableDirectory.length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">
-                  No additional ChatMe contacts available. Add contacts in People or use &quot;Create Person&quot;.
+                  No additional ChatMe contacts available. Add contacts in People or switch to &quot;By Email&quot;.
                 </p>
               ) : (
                 <>
-                  {availableContacts.map((c) => (
-                    <div
-                      key={c.contactUid}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 truncate">{c.displayName}</p>
-                        <p className="text-[11px] text-slate-500 truncate">{c.email || c.about || 'Contact'}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await onAddMember({
-                            uid: c.contactUid,
-                            displayName: c.displayName,
-                            email: c.email,
-                            role: 'member',
-                          });
-                          if (res && res.message) {
-                            setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
-                          }
-                        }}
-                        className="h-8 px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] shrink-0 cursor-pointer"
+                  {availableContacts.map((c) => {
+                    const isPending = pendingToUids.has(c.contactUid);
+                    return (
+                      <div
+                        key={c.contactUid}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2"
                       >
-                        Add
-                      </button>
-                    </div>
-                  ))}
-                  {availableDirectory.map((d) => (
-                    <div
-                      key={d.uid}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-slate-900 truncate">{d.displayName}</p>
-                        <p className="text-[11px] text-slate-500 truncate">{d.about || 'Registered user'}</p>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 truncate">{c.displayName}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{c.email || c.about || 'Contact'}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isPending || busyInviteId === c.contactUid}
+                          onClick={async () => {
+                            setBusyInviteId(c.contactUid);
+                            setAddFeedback(null);
+                            try {
+                              const res = await onAddMember({
+                                uid: c.contactUid,
+                                displayName: c.displayName,
+                                email: c.email,
+                                role: 'member',
+                              });
+                              if (res && res.message) {
+                                setAddFeedback({ kind: res.ok ? 'ok' : 'warn', text: res.message });
+                              }
+                            } finally {
+                              setBusyInviteId(null);
+                            }
+                          }}
+                          className={`h-8 px-2.5 rounded-lg text-xs font-semibold shrink-0 ${
+                            isPending
+                              ? 'bg-slate-100 text-slate-500 cursor-default'
+                              : 'bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA] cursor-pointer'
+                          }`}
+                        >
+                          {isPending
+                            ? 'Invited'
+                            : busyInviteId === c.contactUid
+                              ? 'Sending...'
+                              : 'Send Invite'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await onAddMember({
-                            uid: d.uid,
-                            displayName: d.displayName,
-                            role: 'member',
-                          });
-                          if (res && res.message) {
-                            setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
-                          }
-                        }}
-                        className="h-8 px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] shrink-0 cursor-pointer"
+                    );
+                  })}
+                  {availableDirectory.map((d) => {
+                    const isPending = pendingToUids.has(d.uid);
+                    return (
+                      <div
+                        key={d.uid}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2"
                       >
-                        Add
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 truncate">{d.displayName}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{d.about || 'Registered user'}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isPending || busyInviteId === d.uid}
+                          onClick={async () => {
+                            setBusyInviteId(d.uid);
+                            setAddFeedback(null);
+                            try {
+                              const res = await onAddMember({
+                                uid: d.uid,
+                                displayName: d.displayName,
+                                role: 'member',
+                              });
+                              if (res && res.message) {
+                                setAddFeedback({ kind: res.ok ? 'ok' : 'warn', text: res.message });
+                              }
+                            } finally {
+                              setBusyInviteId(null);
+                            }
+                          }}
+                          className={`h-8 px-2.5 rounded-lg text-xs font-semibold shrink-0 ${
+                            isPending
+                              ? 'bg-slate-100 text-slate-500 cursor-default'
+                              : 'bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA] cursor-pointer'
+                          }`}
+                        >
+                          {isPending
+                            ? 'Invited'
+                            : busyInviteId === d.uid
+                              ? 'Sending...'
+                              : 'Send Invite'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </>
               )}
             </div>
@@ -916,7 +1034,8 @@ export function WorkspacesPanel({
             <button
               type="button"
               onClick={() => {
-                setPeopleTab('create');
+                setPeopleTab('contacts');
+                setAddFeedback(null);
                 setShowPeopleDrawer(true);
               }}
               className="text-xs font-semibold text-[#0E4DA4] hover:underline inline-flex items-center gap-1 cursor-pointer"
@@ -956,6 +1075,38 @@ export function WorkspacesPanel({
             </div>
           ))}
         </div>
+
+        {sentPendingInvites.length > 0 && (
+          <div className="pt-2 space-y-1.5">
+            <p className="text-[11px] font-semibold text-amber-800">
+              Pending Invites ({sentPendingInvites.length})
+            </p>
+            {sentPendingInvites.map((inv) => (
+              <div
+                key={inv.token}
+                className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 truncate">
+                    {inv.toName || (inv.channel === 'link' ? 'Invite Link' : inv.target)}
+                  </p>
+                  <p className="text-[11px] text-amber-900/80 truncate">
+                    Pending · <span className="capitalize">{inv.role}</span>
+                  </p>
+                </div>
+                {isManager && onRevokeTeamInvite && (
+                  <button
+                    type="button"
+                    onClick={() => void onRevokeTeamInvite(inv)}
+                    className="h-7 px-2 rounded-lg text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer shrink-0"
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Departments & Teams (Interactive Creation & Assignment) */}
@@ -1107,7 +1258,13 @@ export function WorkspacesPanel({
                     <div className="space-y-1.5 pt-1">
                       {deptTeams.map((team) => {
                         const isEditing = editingTeamId === team.id;
-                        const names = team.memberUids
+                        const effectiveMemberUids = Array.from(
+                          new Set([
+                            ...team.memberUids,
+                            ...members.filter((m) => m.teamId === team.id).map((m) => m.uid),
+                          ]),
+                        );
+                        const names = effectiveMemberUids
                           .map((uid) => memberNameByUid.get(uid))
                           .filter(Boolean);
                         return (
@@ -1115,7 +1272,7 @@ export function WorkspacesPanel({
                             <div className="flex items-center justify-between gap-2">
                               <div className="min-w-0">
                                 <p className="text-xs font-semibold text-slate-800 truncate">
-                                  {team.name} ({team.memberUids.length})
+                                  {team.name} ({effectiveMemberUids.length})
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
                                   {names.length > 0 ? names.join(', ') : 'No members assigned'}
@@ -1136,7 +1293,7 @@ export function WorkspacesPanel({
                             {isEditing && (
                               <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200/80">
                                 {members.map((m) => {
-                                  const inTeam = team.memberUids.includes(m.uid);
+                                  const inTeam = effectiveMemberUids.includes(m.uid);
                                   return (
                                     <button
                                       key={m.uid}
