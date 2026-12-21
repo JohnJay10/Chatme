@@ -898,8 +898,8 @@ export function WorkspacesPanel({
                   {m.displayName}
                   {m.uid === currentUid && ' (You)'}
                 </p>
-                <p className="text-[11px] text-slate-500 truncate capitalize">
-                  {m.role}
+                <p className="text-[11px] text-slate-500 truncate">
+                  <span className="capitalize">{m.role}</span>
                   {(m.email || m.phone) && ` · ${m.email || m.phone}`}
                 </p>
               </div>
