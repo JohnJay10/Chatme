@@ -268,6 +268,9 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "description": { "type": "string", "minLength": 0, "maxLength": 300 },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array" },
+        "departments": { "type": "array" },
+        "teams": { "type": "array" },
         "retentionDays": { "type": "number" },
         "legalHold": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -282,13 +285,35 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 254 },
         "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member", "guest"] },
         "status": { "type": "string", "enum": ["active", "expired", "suspended"] },
+        "departmentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "teamId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "inviteToken": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Non-PII workspace invite token record allowing verified users to join a workspace with the assigned role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["moderator", "member", "guest"] },
+        "status": { "type": "string", "enum": ["active", "accepted", "revoked"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "acceptedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "workspaceName", "role", "status", "createdBy", "expiresAt", "createdAt"]
     },
     "WorkspaceChannel": {
       "title": "WorkspaceChannel",
@@ -318,10 +343,14 @@
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderRole": { "type": "string", "enum": ["owner", "admin", "moderator", "member", "guest"] },
         "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
         "parentMessageId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "seenByUids": { "type": "array" },
         "isBot": { "type": "boolean" },
+        "botButtons": { "type": "array" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "deletedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "channelId", "workspaceId", "senderUid", "senderName", "body", "seenByUids", "createdAt"]
@@ -384,6 +413,8 @@
         "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "organizerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organizerName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "postedSummaryToChannel": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -532,6 +563,10 @@
     "/workspaces/{workspaceId}/apiKeys/{keyId}": {
       "schema": { "$ref": "#/entities/WorkspaceApiKey" },
       "description": "Hashed scoped API keys managed by workspace admins."
+    },
+    "/workspaceInvites/{inviteToken}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Token-keyed non-PII invite links allowing verified users to join workspaces."
     },
     "/ndpaRequests/{reqId}": {
       "schema": { "$ref": "#/entities/NdpaComplianceRequest" },

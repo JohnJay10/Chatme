@@ -66,7 +66,7 @@ interface WorkspacesPanelProps {
     departmentId?: string;
     teamId?: string;
     guestDays?: number;
-  }) => void;
+  }) => Promise<{ ok: boolean; matchedAccount?: boolean; message?: string } | void> | void;
   onRemoveMember: (memberUid: string) => void;
   onSendInvite: (
     channel: 'link' | 'email' | 'phone',
@@ -137,6 +137,11 @@ export function WorkspacesPanel({
   const [inviteRole, setInviteRole] = useState<WorkspaceRole>('member');
   const [guestDays, setGuestDays] = useState(7);
   const [lastInviteToken, setLastInviteToken] = useState<string | null>(null);
+  const [addingPerson, setAddingPerson] = useState(false);
+  const [addFeedback, setAddFeedback] = useState<{
+    kind: 'ok' | 'warn';
+    text: string;
+  } | null>(null);
 
   const [showNewDept, setShowNewDept] = useState(false);
   const [deptName, setDeptName] = useState('');
@@ -190,25 +195,38 @@ export function WorkspacesPanel({
     setShowNewChannel(false);
   };
 
-  const handleAddPersonSubmit = (e: FormEvent) => {
+  const handleAddPersonSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!personName.trim()) return;
-    onAddMember({
-      displayName: personName.trim(),
-      email: personEmail.trim() || undefined,
-      phone: personPhone.trim() || undefined,
-      role: personRole,
-      departmentId: personDeptId || undefined,
-      teamId: personTeamId || undefined,
-      guestDays: personGuestDays,
-    });
-    setPersonName('');
-    setPersonEmail('');
-    setPersonPhone('');
-    setPersonRole('member');
-    setPersonDeptId('');
-    setPersonTeamId('');
-    setShowPeopleDrawer(false);
+    if (!personName.trim() || addingPerson) return;
+    setAddingPerson(true);
+    setAddFeedback(null);
+    try {
+      const res = await onAddMember({
+        displayName: personName.trim(),
+        email: personEmail.trim() || undefined,
+        phone: personPhone.trim() || undefined,
+        role: personRole,
+        departmentId: personDeptId || undefined,
+        teamId: personTeamId || undefined,
+        guestDays: personGuestDays,
+      });
+      setPersonName('');
+      setPersonEmail('');
+      setPersonPhone('');
+      setPersonRole('member');
+      setPersonDeptId('');
+      setPersonTeamId('');
+      if (res && res.message) {
+        setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
+        if (res.matchedAccount) {
+          setShowPeopleDrawer(false);
+        }
+      } else {
+        setShowPeopleDrawer(false);
+      }
+    } finally {
+      setAddingPerson(false);
+    }
   };
 
   const handleInviteSubmit = (e: FormEvent) => {
@@ -529,6 +547,19 @@ export function WorkspacesPanel({
             ))}
           </div>
 
+          {addFeedback && (
+            <p
+              role="status"
+              className={`text-[11px] rounded-lg px-2.5 py-2 ${
+                addFeedback.kind === 'ok'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-900 border border-amber-200'
+              }`}
+            >
+              {addFeedback.text}
+            </p>
+          )}
+
           {peopleTab === 'create' && (
             <form onSubmit={handleAddPersonSubmit} className="space-y-2">
               <input
@@ -612,12 +643,16 @@ export function WorkspacesPanel({
                   ))}
                 </select>
               )}
+              <p className="text-[11px] text-slate-500">
+                Enter their ChatMe Gmail to link their account so they see this workspace, teams, and work live.
+              </p>
               <button
                 type="submit"
-                className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={addingPerson}
+                className="w-full h-9 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-3.5 h-3.5" />
-                Add Person to Workspace
+                {addingPerson ? 'Linking account...' : 'Add Person to Workspace'}
               </button>
             </form>
           )}
@@ -641,14 +676,17 @@ export function WorkspacesPanel({
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          onAddMember({
+                        onClick={async () => {
+                          const res = await onAddMember({
                             uid: c.contactUid,
                             displayName: c.displayName,
                             email: c.email,
                             role: 'member',
-                          })
-                        }
+                          });
+                          if (res && res.message) {
+                            setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
+                          }
+                        }}
                         className="h-8 px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] shrink-0 cursor-pointer"
                       >
                         Add
@@ -666,13 +704,16 @@ export function WorkspacesPanel({
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
-                          onAddMember({
+                        onClick={async () => {
+                          const res = await onAddMember({
                             uid: d.uid,
                             displayName: d.displayName,
                             role: 'member',
-                          })
-                        }
+                          });
+                          if (res && res.message) {
+                            setAddFeedback({ kind: res.matchedAccount ? 'ok' : 'warn', text: res.message });
+                          }
+                        }}
                         className="h-8 px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] shrink-0 cursor-pointer"
                       >
                         Add
@@ -719,7 +760,6 @@ export function WorkspacesPanel({
                 >
                   <option value="member">Member</option>
                   <option value="moderator">Moderator</option>
-                  <option value="admin">Admin</option>
                   <option value="guest">Guest (Auto-Expires)</option>
                 </select>
                 {inviteRole === 'guest' && (

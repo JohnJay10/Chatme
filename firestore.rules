@@ -337,11 +337,14 @@ service cloud.firestore {
 
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['id', 'name', 'ownerUid', 'retentionDays', 'legalHold', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'description', 'ownerUid', 'retentionDays', 'legalHold', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'ownerUid', 'memberIds', 'departments', 'teams', 'retentionDays', 'legalHold', 'createdAt', 'updatedAt'])
         && data.id == workspaceId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && isValidId(data.ownerUid)
+        && (!('memberIds' in data) || (data.memberIds is list && data.memberIds.size() <= 200 && (data.memberIds.size() == 0 || data.memberIds[0] is string)))
+        && (!('departments' in data) || (data.departments is list && data.departments.size() <= 50 && (data.departments.size() == 0 || data.departments[0] is map)))
+        && (!('teams' in data) || (data.teams is list && data.teams.size() <= 100 && (data.teams.size() == 0 || data.teams[0] is map)))
         && data.retentionDays is int && data.retentionDays >= 0 && data.retentionDays <= 3650
         && data.legalHold is bool
         && data.createdAt is timestamp
@@ -350,7 +353,7 @@ service cloud.firestore {
 
     function isValidWorkspaceMemberDoc(data, memberUid) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'joinedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'status', 'departmentId', 'teamId', 'expiresAt', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'status', 'departmentId', 'teamId', 'inviteToken', 'expiresAt', 'joinedAt', 'updatedAt'])
         && data.uid == memberUid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
@@ -358,9 +361,25 @@ service cloud.firestore {
         && data.status in ['active', 'expired', 'suspended']
         && (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128))
         && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && (!('inviteToken' in data) || isValidId(data.inviteToken))
         && (!('expiresAt' in data) || data.expiresAt is timestamp)
         && data.joinedAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, inviteToken) {
+      return data.keys().hasAll(['id', 'workspaceId', 'workspaceName', 'role', 'status', 'createdBy', 'expiresAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'workspaceName', 'role', 'status', 'createdBy', 'acceptedByUid', 'acceptedAt', 'expiresAt', 'createdAt'])
+        && data.id == inviteToken
+        && isValidId(data.workspaceId)
+        && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 100
+        && data.role in ['moderator', 'member', 'guest']
+        && data.status in ['active', 'accepted', 'revoked']
+        && isValidId(data.createdBy)
+        && (!('acceptedByUid' in data) || isValidId(data.acceptedByUid))
+        && (!('acceptedAt' in data) || data.acceptedAt is timestamp)
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp;
     }
 
     function isValidChannel(data, workspaceId, channelId) {
@@ -382,17 +401,21 @@ service cloud.firestore {
 
     function isValidChannelMessage(data, workspaceId, messageId) {
       return data.keys().hasAll(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'body', 'seenByUids', 'createdAt'])
-        && data.keys().hasOnly(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'body', 'parentMessageId', 'seenByUids', 'isBot', 'createdAt'])
+        && data.keys().hasOnly(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'senderRole', 'body', 'parentMessageId', 'seenByUids', 'isBot', 'botButtons', 'expiresAt', 'deletedAt', 'createdAt'])
         && data.id == messageId
         && data.workspaceId == workspaceId
         && isValidId(data.channelId)
         && isValidId(data.senderUid)
         && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && (!('senderRole' in data) || data.senderRole in ['owner', 'admin', 'moderator', 'member', 'guest'])
         && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
         && (!('parentMessageId' in data) || isValidId(data.parentMessageId))
         && data.seenByUids is list && data.seenByUids.size() <= 200
         && (data.seenByUids.size() == 0 || data.seenByUids[0] is string)
         && (!('isBot' in data) || data.isBot is bool)
+        && (!('botButtons' in data) || (data.botButtons is list && data.botButtons.size() <= 6 && (data.botButtons.size() == 0 || data.botButtons[0] is map)))
+        && (!('expiresAt' in data) || data.expiresAt is timestamp)
+        && (!('deletedAt' in data) || data.deletedAt is timestamp)
         && data.createdAt is timestamp;
     }
 
@@ -448,7 +471,7 @@ service cloud.firestore {
 
     function isValidMeetingItem(data, workspaceId, meetingId) {
       return data.keys().hasAll(['id', 'workspaceId', 'channelId', 'title', 'organizerUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'title', 'agenda', 'startIso', 'endIso', 'organizerUid', 'rsvps', 'notes', 'actionItems', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'title', 'agenda', 'startIso', 'endIso', 'organizerUid', 'organizerName', 'rsvps', 'notes', 'actionItems', 'postedSummaryToChannel', 'createdAt', 'updatedAt'])
         && data.id == meetingId
         && data.workspaceId == workspaceId
         && isValidId(data.channelId)
@@ -457,9 +480,11 @@ service cloud.firestore {
         && (!('startIso' in data) || (data.startIso is string && data.startIso.size() <= 64))
         && (!('endIso' in data) || (data.endIso is string && data.endIso.size() <= 64))
         && isValidId(data.organizerUid)
+        && (!('organizerName' in data) || (data.organizerName is string && data.organizerName.size() <= 80))
         && (!('rsvps' in data) || (data.rsvps is map && data.rsvps.size() <= 200))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000))
         && (!('actionItems' in data) || (data.actionItems is list && data.actionItems.size() <= 30 && (data.actionItems.size() == 0 || data.actionItems[0] is string)))
+        && (!('postedSummaryToChannel' in data) || data.postedSummaryToChannel is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -942,22 +967,39 @@ service cloud.firestore {
       allow get: if isVerifiedUser()
         && isValidId(workspaceId)
         && (existing().ownerUid == request.auth.uid || isWorkspaceActiveMember(workspaceId));
-      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser()
+        && (
+          existing().ownerUid == request.auth.uid
+          || ('memberIds' in existing() && request.auth.uid in existing().memberIds)
+        );
       allow create: if isVerifiedUser()
         && isValidId(workspaceId)
         && isValidWorkspace(incoming(), workspaceId)
         && incoming().ownerUid == request.auth.uid
+        && (!('memberIds' in incoming()) || request.auth.uid in incoming().memberIds)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerifiedUser()
         && isValidId(workspaceId)
         && isValidWorkspace(incoming(), workspaceId)
-        && isWorkspaceAdmin(workspaceId)
         && incoming().id == existing().id
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'retentionDays', 'legalHold', 'updatedAt']);
+        && (
+          (
+            isWorkspaceAdmin(workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberIds', 'departments', 'teams', 'retentionDays', 'legalHold', 'updatedAt'])
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+            && request.auth.uid in incoming().memberIds
+            && (!('memberIds' in existing()) || incoming().memberIds.hasAll(existing().memberIds))
+            && incoming().memberIds.size() == (('memberIds' in existing() ? existing().memberIds.size() : 0) + 1)
+          )
+        );
 
       match /members/{memberUid} {
         allow get, list: if isVerifiedUser()
@@ -976,6 +1018,19 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
             )
             || isWorkspaceAdmin(workspaceId)
+            || (
+              request.auth.uid == memberUid
+              && incoming().role in ['moderator', 'member', 'guest']
+              && incoming().status == 'active'
+              && ('inviteToken' in incoming())
+              && exists(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken))
+              && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.workspaceId == workspaceId
+              && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.role == incoming().role
+              && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.status == 'active'
+              && get(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.expiresAt > request.time
+              && getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.status == 'accepted'
+              && getAfter(/databases/$(database)/documents/workspaceInvites/$(incoming().inviteToken)).data.acceptedByUid == request.auth.uid
+            )
           );
         allow update: if isVerifiedUser()
           && isValidId(workspaceId)
@@ -1044,9 +1099,20 @@ service cloud.firestore {
           && incoming().channelId == existing().channelId
           && incoming().senderUid == existing().senderUid
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids'])
-          && request.auth.uid in incoming().seenByUids
-          && incoming().seenByUids.hasAll(existing().seenByUids);
+          && (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids'])
+              && request.auth.uid in incoming().seenByUids
+              && incoming().seenByUids.hasAll(existing().seenByUids)
+            )
+            ||
+            (
+              !isWorkspaceLegalHold(workspaceId)
+              && (existing().senderUid == request.auth.uid || isWorkspaceModeratorOrAbove(workspaceId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deletedAt'])
+              && incoming().deletedAt == request.time
+            )
+          );
         allow delete: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(messageId)
@@ -1157,7 +1223,7 @@ service cloud.firestore {
           && incoming().organizerUid == existing().organizerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['rsvps', 'notes', 'actionItems', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rsvps', 'notes', 'actionItems', 'postedSummaryToChannel', 'updatedAt']);
       }
 
       match /auditLogs/{logId} {
@@ -1200,6 +1266,49 @@ service cloud.firestore {
           && isValidId(keyId)
           && isWorkspaceAdmin(workspaceId);
       }
+    }
+
+    match /workspaceInvites/{inviteToken} {
+      allow get: if isVerifiedUser() && isValidId(inviteToken);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(inviteToken)
+        && isValidWorkspaceInvite(incoming(), inviteToken)
+        && isWorkspaceAdmin(incoming().workspaceId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().expiresAt > request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(inviteToken)
+        && isValidWorkspaceInvite(incoming(), inviteToken)
+        && incoming().id == existing().id
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().workspaceName == existing().workspaceName
+        && incoming().role == existing().role
+        && incoming().createdBy == existing().createdBy
+        && incoming().expiresAt == existing().expiresAt
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isWorkspaceAdmin(existing().workspaceId)
+            && incoming().status == 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+          ||
+          (
+            existing().status == 'active'
+            && existing().expiresAt > request.time
+            && incoming().status == 'accepted'
+            && incoming().acceptedByUid == request.auth.uid
+            && incoming().acceptedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt'])
+            && existsAfter(/databases/$(database)/documents/workspaces/$(existing().workspaceId)/members/$(request.auth.uid))
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(inviteToken)
+        && isWorkspaceAdmin(existing().workspaceId);
     }
 
     match /ndpaRequests/{reqId} {

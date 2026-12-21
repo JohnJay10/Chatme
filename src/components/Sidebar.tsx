@@ -119,7 +119,7 @@ interface SidebarProps {
     departmentId?: string;
     teamId?: string;
     guestDays?: number;
-  }) => void;
+  }) => Promise<{ ok: boolean; matchedAccount?: boolean; message?: string } | void> | void;
   onRemoveMember: (memberUid: string) => void;
   onSendInvite: (channel: 'link' | 'email' | 'phone', target: string, role: WorkspaceRole, guestDays: number) => WorkspaceInvite;
   onOpenFocusMode: () => void;

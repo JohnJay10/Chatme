@@ -44,6 +44,7 @@ export interface Workspace {
   name: string;
   description: string;
   ownerUid: string;
+  memberIds?: string[];
   departments: WorkspaceDepartment[];
   teams: WorkspaceTeam[];
   retentionDays: number; // 0 = unlimited
