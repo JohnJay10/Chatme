@@ -3,6 +3,7 @@
   "appId": "1:347676963668:web:ee71efd140e0567f6e4ec1",
   "apiKey": "AIzaSyA18UZt_RdpCZtZzAn6jfaNrlxIA4ZfHlw",
   "authDomain": "biodata-504611.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-chatme-544bae89-88f3-469a-b334-ffe8f434b53e",
   "storageBucket": "biodata-504611.firebasestorage.app",
   "messagingSenderId": "347676963668",
   "measurementId": "",

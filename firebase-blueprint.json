@@ -466,48 +466,6 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "name", "prefix", "keyHash", "revoked", "createdByUid", "createdAt"]
-    },
-    "TeamCall": {
-      "title": "TeamCall",
-      "description": "Live team voice, video, screen-share, or co-screen meeting session.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "teamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "teamName": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "mode": { "type": "string", "enum": ["VOICE", "VIDEO", "SCREEN", "COSCREEN"] },
-        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO"] },
-        "initiatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "initiatorName": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "participantUids": { "type": "array", "maxItems": 200 },
-        "activeParticipantUids": { "type": "array", "maxItems": 200 },
-        "status": { "type": "string", "enum": ["ACTIVE", "ENDED"] },
-        "coControlGranted": { "type": "boolean" },
-        "strokesJson": { "type": "string", "maxLength": 120000 },
-        "pinsJson": { "type": "string", "maxLength": 30000 },
-        "startedAt": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "format": "date-time" },
-        "endedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "teamId", "teamName", "title", "mode", "callType", "initiatorUid", "initiatorName", "participantUids", "activeParticipantUids", "status", "coControlGranted", "startedAt", "updatedAt"]
-    },
-    "TeamCallSignal": {
-      "title": "TeamCallSignal",
-      "description": "Write-once WebRTC signaling packet (SDP offer/answer, ICE candidate, media state, bye) for multi-party meeting rooms.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["offer", "answer", "candidate", "media_state", "bye"] },
-        "payload": { "type": "string", "minLength": 2, "maxLength": 24000 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "workspaceId", "callId", "fromUid", "toUid", "type", "payload", "createdAt"]
     }
   },
   "firestore": {
@@ -602,14 +560,6 @@
     "/workspaces/{workspaceId}/meetings/{meetingId}": {
       "schema": { "$ref": "#/entities/MeetingItem" },
       "description": "Scheduled meetings with RSVPs and post-meeting channel notes."
-    },
-    "/workspaces/{workspaceId}/teamCalls/{callId}": {
-      "schema": { "$ref": "#/entities/TeamCall" },
-      "description": "Live multi-party team call and meeting room records."
-    },
-    "/workspaces/{workspaceId}/teamCalls/{callId}/signals/{signalId}": {
-      "schema": { "$ref": "#/entities/TeamCallSignal" },
-      "description": "Targeted WebRTC signaling packets for multi-party meeting audio, video, and screen sharing."
     },
     "/workspaces/{workspaceId}/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLogEntry" },

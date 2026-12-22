@@ -4,7 +4,6 @@ import {
   addDepartmentToWorkspace,
   addDocumentVersion,
   addTeamToWorkspace,
-  autoAssignBreakoutRooms,
   buildGoogleCalendarUrl,
   buildMeetingIcsContent,
   buildMeetingJoinUrl,
@@ -39,9 +38,7 @@ import {
   isTeamLiveEventMessage,
   parseSlashCommand,
   parseTeamLiveEvent,
-  resolveMeetingOrCallByCode,
   searchSharedDocuments,
-  toggleMeetingPollVote,
   toggleMemberInTeam,
   toggleTeamPollVote,
   upsertById,
@@ -982,125 +979,6 @@ test('meeting studio helpers and live room state folding (chat, hands, reactions
   assert.deepEqual(room.coHostUids, ['u2']);
   assert.equal(room.notes, 'Approved Q4 timeline');
   assert.deepEqual(room.actionItems, ['Send deck']);
-});
-
-test('meeting polls, Q&A, breakout rooms, host spotlight/mute, and code lookup', () => {
-  const sampleMeeting = {
-    id: 'meet_q4_kickoff',
-    workspaceId: 'ws1',
-    channelId: 'ch1',
-    title: 'Q4 Kickoff',
-    agenda: 'Roadmap',
-    startIso: '2026-05-01T10:00:00Z',
-    endIso: '2026-05-01T11:00:00Z',
-    organizerUid: 'u1',
-    organizerName: 'John',
-    rsvps: { u1: 'going' as const },
-    notes: '',
-    actionItems: [],
-    postedSummaryToChannel: false,
-    createdAt: '2026-05-01T09:00:00Z',
-  };
-  const code = formatMeetingCode(sampleMeeting.id);
-  const byCode = resolveMeetingOrCallByCode(code, [sampleMeeting], []);
-  assert.equal(byCode.meeting?.id, sampleMeeting.id);
-  const byUrl = resolveMeetingOrCallByCode(`https://chatme.app/?meeting=${sampleMeeting.id}`, [sampleMeeting], []);
-  assert.equal(byUrl.meeting?.id, sampleMeeting.id);
-
-  const rooms = autoAssignBreakoutRooms(['u1', 'u2', 'u3', 'u4', 'u5'], 2);
-  assert.equal(rooms.length, 2);
-  assert.deepEqual(rooms[0].participantUids, ['u1', 'u3', 'u5']);
-  assert.deepEqual(rooms[1].participantUids, ['u2', 'u4']);
-
-  const poll = toggleMeetingPollVote(
-    {
-      id: 'mp1',
-      callId: 'c1',
-      question: 'Extend meeting by 15m?',
-      options: [
-        { id: 'o1', label: 'Yes', voterUids: [] },
-        { id: 'o2', label: 'No', voterUids: ['u2'] },
-      ],
-      closed: false,
-      createdByUid: 'u1',
-      createdByName: 'John',
-      createdAt: '2026-05-01T12:00:00Z',
-    },
-    'o1',
-    'u1',
-  );
-  assert.deepEqual(poll.options[0].voterUids, ['u1']);
-
-  const rawEvents = [
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_poll', callId: 'c1', poll }), t: '2026-05-01T12:00:01Z' },
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_poll_vote', callId: 'c1', pollId: 'mp1', optionId: 'o2', voterUid: 'u1' }), t: '2026-05-01T12:00:02Z' },
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_poll_close', callId: 'c1', pollId: 'mp1' }), t: '2026-05-01T12:00:03Z' },
-    {
-      raw: encodeTeamLiveEvent({
-        kind: 'meeting_qa',
-        callId: 'c1',
-        question: {
-          id: 'q1',
-          callId: 'c1',
-          authorUid: 'u2',
-          authorName: 'Ada',
-          text: 'When is beta launch?',
-          upvoteUids: ['u2'],
-          answered: false,
-          createdAt: '2026-05-01T12:00:04Z',
-        },
-      }),
-      t: '2026-05-01T12:00:04Z',
-    },
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_qa_upvote', callId: 'c1', questionId: 'q1', uid: 'u1' }), t: '2026-05-01T12:00:05Z' },
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_qa_answer', callId: 'c1', questionId: 'q1', answered: true }), t: '2026-05-01T12:00:06Z' },
-    {
-      raw: encodeTeamLiveEvent({
-        kind: 'meeting_breakout',
-        callId: 'c1',
-        rooms,
-        open: true,
-        broadcast: '5 minutes left!',
-        updatedAt: '2026-05-01T12:00:07Z',
-      }),
-      t: '2026-05-01T12:00:07Z',
-    },
-    { raw: encodeTeamLiveEvent({ kind: 'meeting_hand', callId: 'c1', uid: 'u2', raised: true, updatedAt: '2026-05-01T12:00:08Z' }), t: '2026-05-01T12:00:08Z' },
-    {
-      raw: encodeTeamLiveEvent({
-        kind: 'meeting_control',
-        callId: 'c1',
-        allowScreenShare: false,
-        allowChat: false,
-        spotlightUid: 'u2',
-        forceMuteUid: 'u2',
-        forceMuteSeq: 3,
-        askUnmuteUid: 'u3',
-        askUnmuteSeq: 1,
-        lowerAllHandsSeq: 1,
-        updatedAt: '2026-05-01T12:00:09Z',
-      }),
-      t: '2026-05-01T12:00:09Z',
-    },
-  ];
-  const parsed = rawEvents
-    .map((e) => ({ payload: parseTeamLiveEvent(e.raw || ''), createdAt: e.t }))
-    .filter((x): x is { payload: NonNullable<typeof x.payload>; createdAt: string } => x.payload !== null);
-  const folded = foldTeamLiveEvents(parsed);
-  const room = folded.roomStates.c1;
-  assert.ok(room);
-  assert.equal(room.polls[0].closed, true);
-  assert.deepEqual(room.polls[0].options[1].voterUids, ['u2', 'u1']);
-  assert.equal(room.questions[0].answered, true);
-  assert.deepEqual(room.questions[0].upvoteUids, ['u2', 'u1']);
-  assert.equal(room.breakoutsOpen, true);
-  assert.equal(room.breakoutBroadcast, '5 minutes left!');
-  assert.equal(room.allowScreenShare, false);
-  assert.equal(room.allowChat, false);
-  assert.equal(room.spotlightUid, 'u2');
-  assert.equal(room.forceMuteTargets.u2, 3);
-  assert.equal(room.askUnmuteTargets.u3, 1);
-  assert.deepEqual(room.raisedHandUids, []);
 });
 
 
