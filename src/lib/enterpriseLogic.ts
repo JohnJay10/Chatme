@@ -1064,6 +1064,99 @@ export interface LiveTeamCallDoc {
   startedAt: string;
   updatedAt: string;
   endedAt?: string;
+  /** Optional linked scheduled meeting (in-memory/live-event only; omitted from Firestore teamCalls doc). */
+  meetingId?: string;
+  meetingAgenda?: string;
+}
+
+export interface MeetingChatMessage {
+  id: string;
+  callId: string;
+  senderUid: string;
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface MeetingReaction {
+  id: string;
+  callId: string;
+  uid: string;
+  name: string;
+  emoji: string;
+  createdAt: string;
+}
+
+export interface MeetingRoomLiveState {
+  chat: MeetingChatMessage[];
+  raisedHandUids: string[];
+  reactions: MeetingReaction[];
+  locked: boolean;
+  waitingRoomEnabled: boolean;
+  waitingUids: string[];
+  admittedUids: string[];
+  removedUids: string[];
+  coHostUids: string[];
+  muteAllSeq: number;
+  notes: string;
+  actionItems: string[];
+  updatedAt: string;
+}
+
+export function createEmptyMeetingRoomState(): MeetingRoomLiveState {
+  return {
+    chat: [],
+    raisedHandUids: [],
+    reactions: [],
+    locked: false,
+    waitingRoomEnabled: false,
+    waitingUids: [],
+    admittedUids: [],
+    removedUids: [],
+    coHostUids: [],
+    muteAllSeq: 0,
+    notes: '',
+    actionItems: [],
+    updatedAt: '',
+  };
+}
+
+export function formatMeetingDuration(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSec) ? totalSec : 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function formatMeetingCode(rawId: string): string {
+  const cleaned = rawId.toLowerCase().replace(/[^a-z0-9]/g, '');
+  let hash = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    hash = (hash * 31 + cleaned.charCodeAt(i)) >>> 0;
+  }
+  const base = (hash.toString(36) + 'k9m2p7q4x').slice(0, 9);
+  return `${base.slice(0, 3)}-${base.slice(3, 6)}-${base.slice(6, 9)}`;
+}
+
+export function buildMeetingJoinUrl(meetingId: string, origin?: string): string {
+  const base =
+    origin || (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  const safeId = encodeURIComponent(meetingId);
+  return base ? `${base}/?meeting=${safeId}` : `/?meeting=${safeId}`;
+}
+
+export function computeMeetingGridClass(count: number, layout: 'gallery' | 'speaker'): string {
+  if (layout === 'speaker') {
+    return 'grid-cols-1';
+  }
+  if (count <= 1) return 'grid-cols-1 max-w-3xl mx-auto';
+  if (count === 2) return 'grid-cols-1 sm:grid-cols-2';
+  if (count === 3) return 'grid-cols-1 sm:grid-cols-3';
+  if (count === 4) return 'grid-cols-1 sm:grid-cols-2';
+  if (count <= 6) return 'grid-cols-2 lg:grid-cols-3';
+  return 'grid-cols-2 md:grid-cols-3 xl:grid-cols-4';
 }
 
 export function isAlertUnreadForUser(alert: TeamActivityAlert, uid: string): boolean {
@@ -1123,6 +1216,25 @@ export type TeamLiveEventPayload =
   | { kind: 'alert_seen'; alertIds: string[]; uid: string }
   | { kind: 'meeting'; meeting: MeetingItem; teamId?: string }
   | { kind: 'meeting_rsvp'; meetingId: string; uid: string; status: RsvpStatus }
+  | { kind: 'meeting_chat'; callId: string; message: MeetingChatMessage }
+  | { kind: 'meeting_hand'; callId: string; uid: string; raised: boolean; updatedAt: string }
+  | { kind: 'meeting_reaction'; callId: string; reaction: MeetingReaction }
+  | {
+      kind: 'meeting_control';
+      callId: string;
+      locked?: boolean;
+      waitingRoomEnabled?: boolean;
+      muteAllSeq?: number;
+      waitingAddUid?: string;
+      admitUid?: string;
+      admitAll?: boolean;
+      removeUid?: string;
+      coHostUid?: string;
+      coHostGranted?: boolean;
+      notes?: string;
+      actionItems?: string[];
+      updatedAt: string;
+    }
   | { kind: 'task'; task: WorkspaceTask }
   | { kind: 'task_status'; taskId: string; status: TaskStatus; updatedAt: string };
 
@@ -1222,6 +1334,28 @@ export function parseTeamLiveEvent(body: string): TeamLiveEventPayload | null {
           (parsed.status === 'going' || parsed.status === 'maybe' || parsed.status === 'declined')
           ? parsed
           : null;
+      case 'meeting_chat':
+        return typeof parsed.callId === 'string' &&
+          parsed.message &&
+          typeof parsed.message.id === 'string' &&
+          typeof parsed.message.body === 'string'
+          ? parsed
+          : null;
+      case 'meeting_hand':
+        return typeof parsed.callId === 'string' &&
+          typeof parsed.uid === 'string' &&
+          typeof parsed.raised === 'boolean'
+          ? parsed
+          : null;
+      case 'meeting_reaction':
+        return typeof parsed.callId === 'string' &&
+          parsed.reaction &&
+          typeof parsed.reaction.id === 'string' &&
+          typeof parsed.reaction.emoji === 'string'
+          ? parsed
+          : null;
+      case 'meeting_control':
+        return typeof parsed.callId === 'string' ? parsed : null;
       case 'task':
         return parsed.task &&
           typeof parsed.task.id === 'string' &&
@@ -1251,6 +1385,7 @@ export function foldTeamLiveEvents(
   alerts: TeamActivityAlert[];
   meetings: MeetingItem[];
   tasks: WorkspaceTask[];
+  roomStates: Record<string, MeetingRoomLiveState>;
 } {
   const ordered = [...events].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   let calls: LiveTeamCallDoc[] = [];
@@ -1260,6 +1395,14 @@ export function foldTeamLiveEvents(
   let alerts: TeamActivityAlert[] = [];
   let meetings: MeetingItem[] = [];
   let tasks: WorkspaceTask[] = [];
+  const roomStates: Record<string, MeetingRoomLiveState> = {};
+
+  const getRoom = (callId: string): MeetingRoomLiveState => {
+    if (!roomStates[callId]) {
+      roomStates[callId] = createEmptyMeetingRoomState();
+    }
+    return roomStates[callId];
+  };
 
   for (const item of ordered) {
     const ev = item.payload;
@@ -1406,6 +1549,68 @@ export function foldTeamLiveEvents(
         );
         break;
       }
+      case 'meeting_chat': {
+        const room = getRoom(ev.callId);
+        if (!room.chat.some((m) => m.id === ev.message.id)) {
+          room.chat = [...room.chat, { ...ev.message, createdAt: ev.message.createdAt || item.createdAt }].slice(-120);
+        }
+        room.updatedAt = ev.message.createdAt || item.createdAt;
+        break;
+      }
+      case 'meeting_hand': {
+        const room = getRoom(ev.callId);
+        const nextSet = new Set(room.raisedHandUids);
+        if (ev.raised) nextSet.add(ev.uid);
+        else nextSet.delete(ev.uid);
+        room.raisedHandUids = Array.from(nextSet);
+        room.updatedAt = ev.updatedAt || item.createdAt;
+        break;
+      }
+      case 'meeting_reaction': {
+        const room = getRoom(ev.callId);
+        if (!room.reactions.some((r) => r.id === ev.reaction.id)) {
+          room.reactions = [...room.reactions, ev.reaction].slice(-30);
+        }
+        room.updatedAt = ev.reaction.createdAt || item.createdAt;
+        break;
+      }
+      case 'meeting_control': {
+        const room = getRoom(ev.callId);
+        if (typeof ev.locked === 'boolean') room.locked = ev.locked;
+        if (typeof ev.waitingRoomEnabled === 'boolean') {
+          room.waitingRoomEnabled = ev.waitingRoomEnabled;
+        }
+        if (typeof ev.muteAllSeq === 'number' && ev.muteAllSeq > room.muteAllSeq) {
+          room.muteAllSeq = ev.muteAllSeq;
+        }
+        if (ev.waitingAddUid && !room.admittedUids.includes(ev.waitingAddUid)) {
+          room.waitingUids = Array.from(new Set([...room.waitingUids, ev.waitingAddUid]));
+        }
+        if (ev.admitUid) {
+          room.waitingUids = room.waitingUids.filter((u) => u !== ev.admitUid);
+          room.admittedUids = Array.from(new Set([...room.admittedUids, ev.admitUid]));
+          room.removedUids = room.removedUids.filter((u) => u !== ev.admitUid);
+        }
+        if (ev.admitAll) {
+          room.admittedUids = Array.from(new Set([...room.admittedUids, ...room.waitingUids]));
+          room.waitingUids = [];
+        }
+        if (ev.removeUid) {
+          room.removedUids = Array.from(new Set([...room.removedUids, ev.removeUid]));
+          room.waitingUids = room.waitingUids.filter((u) => u !== ev.removeUid);
+          room.admittedUids = room.admittedUids.filter((u) => u !== ev.removeUid);
+        }
+        if (ev.coHostUid) {
+          const coHosts = new Set(room.coHostUids);
+          if (ev.coHostGranted === false) coHosts.delete(ev.coHostUid);
+          else coHosts.add(ev.coHostUid);
+          room.coHostUids = Array.from(coHosts);
+        }
+        if (typeof ev.notes === 'string') room.notes = ev.notes;
+        if (Array.isArray(ev.actionItems)) room.actionItems = ev.actionItems;
+        room.updatedAt = ev.updatedAt || item.createdAt;
+        break;
+      }
     }
   }
 
@@ -1417,7 +1622,7 @@ export function foldTeamLiveEvents(
   meetings.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-  return { calls, standups, polls, decisions, alerts, meetings, tasks };
+  return { calls, standups, polls, decisions, alerts, meetings, tasks, roomStates };
 }
 
 export type TeamHubTabId = 'overview' | 'progress' | 'meetings' | 'standups' | 'polls' | 'decisions';

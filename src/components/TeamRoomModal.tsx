@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   MessageSquare,
   Monitor,
   PenTool,
@@ -18,9 +19,11 @@ import {
 } from 'lucide-react';
 import { Avatar } from './Avatar';
 import {
+  buildMeetingJoinUrl,
   canMemberManageAdmins,
   computeTeamProgress,
   doesMeetingBelongToTeam,
+  formatMeetingCode,
   type LiveTeamCallDoc,
   type MeetingItem,
   type StandupStatus,
@@ -60,6 +63,7 @@ interface TeamRoomModalProps {
   onOpenChannel: (channelId: string) => void;
   onStartTeamCall: (team: WorkspaceTeam, mode: TeamCallLaunchMode) => void;
   onJoinCall?: (call: LiveTeamCallDoc) => void;
+  onJoinMeeting?: (meeting: MeetingItem, team: WorkspaceTeam) => void;
   onAssignTask: (input: {
     title: string;
     assigneeUid: string;
@@ -123,6 +127,7 @@ export function TeamRoomModal({
   onOpenChannel,
   onStartTeamCall,
   onJoinCall,
+  onJoinMeeting,
   onAssignTask,
   onCycleTaskStatus,
   onScheduleMeeting,
@@ -877,18 +882,37 @@ export function TeamRoomModal({
                             <p className="text-xs text-slate-500">
                               {new Date(m.startIso).toLocaleString()} · {m.agenda}
                             </p>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              Scheduled by {m.organizerName}
+                            <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                              Scheduled by {m.organizerName} · Code {formatMeetingCode(m.id)}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onStartTeamCall(team, 'VIDEO')}
-                            className="h-8 px-3 rounded-lg bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                          >
-                            <Video className="w-3.5 h-3.5" />
-                            Join Call
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = buildMeetingJoinUrl(m.id);
+                                void navigator.clipboard?.writeText(url).catch(() => undefined);
+                                flashNotice(`Invite link copied for "${m.title}".`);
+                              }}
+                              aria-label={`Copy invite link for ${m.title}`}
+                              title="Copy invite link"
+                              className="h-8 w-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onJoinMeeting
+                                  ? onJoinMeeting(m, team)
+                                  : onStartTeamCall(team, 'VIDEO')
+                              }
+                              className="h-8 px-3 rounded-lg bg-[#0E4DA4] hover:bg-[#093575] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Video className="w-3.5 h-3.5" />
+                              Join Meeting
+                            </button>
+                          </div>
                         </div>
                         <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-100">
                           <div className="flex items-center gap-1">

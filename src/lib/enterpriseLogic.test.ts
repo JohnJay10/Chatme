@@ -6,6 +6,7 @@ import {
   addTeamToWorkspace,
   buildGoogleCalendarUrl,
   buildMeetingIcsContent,
+  buildMeetingJoinUrl,
   buildNdpaExportPayload,
   buildWorkspaceMemberRecord,
   canDeleteMessageUnderCompliance,
@@ -14,6 +15,7 @@ import {
   canMemberManageWorkspace,
   canMemberPostInChannel,
   computeDisappearingExpiryIso,
+  computeMeetingGridClass,
   computeTeamProgress,
   countThreadRepliesByParent,
   countUnreadTeamAlerts,
@@ -21,6 +23,8 @@ import {
   encodeTeamLiveEvent,
   evaluateFocusRouting,
   foldTeamLiveEvents,
+  formatMeetingCode,
+  formatMeetingDuration,
   formatTeamCallModeLabel,
   hubTabForAlertKind,
   generateScopedApiKeyMaterial,
@@ -858,6 +862,123 @@ test('team live event codec and deterministic fold over channelMessages', () => 
     assert.ok(kept.length > 0 && kept.length < 30);
     assert.equal(kept[kept.length - 1].id, 's29');
   }
+});
+
+test('meeting studio helpers and live room state folding (chat, hands, reactions, host controls)', () => {
+  assert.equal(formatMeetingDuration(0), '00:00');
+  assert.equal(formatMeetingDuration(65), '01:05');
+  assert.equal(formatMeetingDuration(3661), '01:01:01');
+
+  const code = formatMeetingCode('meet_abc123');
+  assert.match(code, /^[a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3}$/);
+  assert.equal(formatMeetingCode('meet_abc123'), code);
+
+  assert.equal(
+    buildMeetingJoinUrl('meet_abc 123', 'https://chatme.app'),
+    'https://chatme.app/?meeting=meet_abc%20123',
+  );
+  assert.match(computeMeetingGridClass(1, 'gallery'), /grid-cols-1/);
+  assert.match(computeMeetingGridClass(3, 'gallery'), /sm:grid-cols-3/);
+  assert.match(computeMeetingGridClass(4, 'gallery'), /sm:grid-cols-2/);
+  assert.match(computeMeetingGridClass(6, 'gallery'), /lg:grid-cols-3/);
+  assert.equal(computeMeetingGridClass(5, 'speaker'), 'grid-cols-1');
+
+  const rawEvents = [
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_chat',
+        callId: 'mroom_1',
+        message: {
+          id: 'mc1',
+          callId: 'mroom_1',
+          senderUid: 'u1',
+          senderName: 'John',
+          body: 'Welcome everyone!',
+          createdAt: '2026-05-01T12:00:00Z',
+        },
+      }),
+      t: '2026-05-01T12:00:00Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_hand',
+        callId: 'mroom_1',
+        uid: 'u2',
+        raised: true,
+        updatedAt: '2026-05-01T12:00:05Z',
+      }),
+      t: '2026-05-01T12:00:05Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_reaction',
+        callId: 'mroom_1',
+        reaction: {
+          id: 'mr1',
+          callId: 'mroom_1',
+          uid: 'u2',
+          name: 'Ada',
+          emoji: '👏',
+          createdAt: '2026-05-01T12:00:06Z',
+        },
+      }),
+      t: '2026-05-01T12:00:06Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_control',
+        callId: 'mroom_1',
+        locked: true,
+        waitingRoomEnabled: true,
+        muteAllSeq: 2,
+        waitingAddUid: 'u3',
+        coHostUid: 'u2',
+        coHostGranted: true,
+        notes: 'Approved Q4 timeline',
+        actionItems: ['Send deck'],
+        updatedAt: '2026-05-01T12:00:07Z',
+      }),
+      t: '2026-05-01T12:00:07Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_control',
+        callId: 'mroom_1',
+        admitUid: 'u3',
+        updatedAt: '2026-05-01T12:00:10Z',
+      }),
+      t: '2026-05-01T12:00:10Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_hand',
+        callId: 'mroom_1',
+        uid: 'u2',
+        raised: false,
+        updatedAt: '2026-05-01T12:00:12Z',
+      }),
+      t: '2026-05-01T12:00:12Z',
+    },
+  ];
+  const parsedEvents = rawEvents
+    .map((e) => ({ payload: parseTeamLiveEvent(e.raw || ''), createdAt: e.t }))
+    .filter((x): x is { payload: NonNullable<typeof x.payload>; createdAt: string } => x.payload !== null);
+  const folded = foldTeamLiveEvents(parsedEvents);
+  const room = folded.roomStates.mroom_1;
+  assert.ok(room);
+  assert.equal(room.chat.length, 1);
+  assert.equal(room.chat[0].body, 'Welcome everyone!');
+  assert.deepEqual(room.raisedHandUids, []);
+  assert.equal(room.reactions.length, 1);
+  assert.equal(room.reactions[0].emoji, '👏');
+  assert.equal(room.locked, true);
+  assert.equal(room.waitingRoomEnabled, true);
+  assert.equal(room.muteAllSeq, 2);
+  assert.deepEqual(room.waitingUids, []);
+  assert.deepEqual(room.admittedUids, ['u3']);
+  assert.deepEqual(room.coHostUids, ['u2']);
+  assert.equal(room.notes, 'Approved Q4 timeline');
+  assert.deepEqual(room.actionItems, ['Send deck']);
 });
 
 

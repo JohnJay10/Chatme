@@ -85,6 +85,7 @@ import {
   canMemberManageAdmins,
   canMemberPostInChannel,
   computeDisappearingExpiryIso,
+  createEmptyMeetingRoomState,
   encodeTeamLiveEvent,
   evaluateFocusRouting,
   foldTeamLiveEvents,
@@ -112,6 +113,7 @@ import {
   type GroupCallRecord,
   type LiveTeamCallDoc,
   type MeetingItem,
+  type MeetingRoomLiveState,
   type RsvpStatus,
   type ScopedApiKey,
   type SharedDocument,
@@ -348,9 +350,14 @@ function ChatMeWorkspace() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [integrationsModalOpen, setIntegrationsModalOpen] = useState(false);
   const [activeGroupCall, setActiveGroupCall] = useState<GroupCallRecord | null>(null);
-  const [groupCallFlags, setGroupCallFlags] = useState<{ screenShare: boolean; coScreen: boolean }>({
+  const [groupCallFlags, setGroupCallFlags] = useState<{
+    screenShare: boolean;
+    coScreen: boolean;
+    skipLobby?: boolean;
+  }>({
     screenShare: false,
     coScreen: false,
+    skipLobby: false,
   });
   const [selectedTeamIdForHub, setSelectedTeamIdForHub] = useState<string | null>(null);
   const [selectedTeamHubTab, setSelectedTeamHubTab] = useState<TeamHubTabId>('overview');
@@ -360,9 +367,11 @@ function ChatMeWorkspace() {
     decisions: TeamDecision[];
   }>({ standups: [], polls: [], decisions: [] });
   const [liveTeamCalls, setLiveTeamCalls] = useState<LiveTeamCallDoc[]>([]);
+  const [meetingRoomStates, setMeetingRoomStates] = useState<Record<string, MeetingRoomLiveState>>({});
   const [teamAlerts, setTeamAlerts] = useState<TeamActivityAlert[]>([]);
   const [activeLiveCallId, setActiveLiveCallId] = useState<string | null>(null);
   const [dismissedLiveCallIds, setDismissedLiveCallIds] = useState<string[]>([]);
+  const handledMeetingUrlRef = useRef<string | null>(null);
   const [liveToastAlert, setLiveToastAlert] = useState<TeamActivityAlert | null>(null);
   const [complianceBanner, setComplianceBanner] = useState<string | null>(null);
   const [pendingInvite, setPendingInvite] = useState<{
@@ -1316,6 +1325,15 @@ function ChatMeWorkspace() {
                 ...prev,
                 tasks: [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
               };
+            });
+          }
+          if (Object.keys(folded.roomStates).length > 0) {
+            setMeetingRoomStates((prev) => {
+              const next = { ...prev };
+              for (const [cId, rState] of Object.entries(folded.roomStates)) {
+                next[cId] = rState;
+              }
+              return next;
             });
           }
           if (folded.alerts.length > 0) {
@@ -5068,6 +5086,7 @@ function ChatMeWorkspace() {
         | { type: 'poll_add'; wsId: string; poll: TeamPoll }
         | { type: 'poll_vote'; wsId: string; poll: TeamPoll }
         | { type: 'decision_add'; wsId: string; decision: TeamDecision }
+        | { type: 'meeting_room_state'; wsId: string; callId: string; state: MeetingRoomLiveState }
         | { type: 'alert_add'; wsId: string; alert: TeamActivityAlert }
         | { type: 'meeting_add'; wsId: string; meeting: MeetingItem }
         | { type: 'meeting_rsvp'; wsId: string; meetingId: string; uid: string; status: RsvpStatus }
@@ -5129,6 +5148,11 @@ function ChatMeWorkspace() {
             t.id === msg.taskId ? { ...t, status: msg.status, updatedAt: msg.updatedAt } : t,
           ),
         }));
+      } else if (msg.type === 'meeting_room_state') {
+        setMeetingRoomStates((prev) => ({
+          ...prev,
+          [msg.callId]: msg.state,
+        }));
       } else if (msg.type === 'alert_add') {
         setTeamAlerts((prev) => upsertById(prev, msg.alert, 60));
         if (msg.alert.actorUid !== userProfileUidRef.current) {
@@ -5150,6 +5174,95 @@ function ChatMeWorkspace() {
       }
     };
   }, [isDemoMode]);
+
+  // Auto-open Pre-Join Lobby when someone visits a shared ?meeting=<id> invite link
+  useEffect(() => {
+    if (!userProfile || typeof window === 'undefined') return;
+    const rawMeetId = new URLSearchParams(window.location.search).get('meeting')?.trim();
+    if (!rawMeetId || handledMeetingUrlRef.current === rawMeetId) return;
+    const foundMeeting = enterprise.meetings.find((m) => m.id === rawMeetId);
+    const foundCall = liveTeamCalls.find(
+      (c) => (c.id === rawMeetId || c.meetingId === rawMeetId) && c.status === 'ACTIVE',
+    );
+    if (!foundMeeting && !foundCall) return;
+    handledMeetingUrlRef.current = rawMeetId;
+    if (foundCall) {
+      setGroupCallFlags({
+        screenShare: false,
+        coScreen: foundCall.mode === 'SCREEN' || foundCall.mode === 'COSCREEN',
+        skipLobby: false,
+      });
+      setActiveLiveCallId(foundCall.id);
+      setActiveGroupCall({
+        id: foundCall.id,
+        scopeType: 'channel',
+        scopeId: foundCall.teamId,
+        title: foundCall.title,
+        callType: foundCall.callType,
+        initiatorUid: foundCall.initiatorUid,
+        participantUids: Array.from(
+          new Set([...foundCall.participantUids, ...foundCall.activeParticipantUids, userProfile.uid]),
+        ),
+        status: 'ACTIVE',
+        startedAt: foundCall.startedAt,
+        durationSec: 0,
+      });
+    } else if (foundMeeting) {
+      const wsId = enterprise.workspace?.id || foundMeeting.workspaceId;
+      const nowIso = new Date().toISOString();
+      const teamObj =
+        enterprise.workspace?.teams.find((t) => t.id === foundMeeting.teamId) ||
+        enterprise.workspace?.teams[0];
+      const participants = Array.from(
+        new Set([
+          userProfile.uid,
+          foundMeeting.organizerUid,
+          ...(teamObj?.memberUids || []),
+          ...Object.keys(foundMeeting.rsvps || {}),
+        ]),
+      );
+      const callId = `mroom_${foundMeeting.id}`;
+      setGroupCallFlags({ screenShare: false, coScreen: false, skipLobby: false });
+      setActiveLiveCallId(callId);
+      setActiveGroupCall({
+        id: callId,
+        scopeType: 'channel',
+        scopeId: teamObj?.id || foundMeeting.channelId || 'general',
+        title: foundMeeting.title,
+        callType: 'VIDEO',
+        initiatorUid: foundMeeting.organizerUid,
+        participantUids: participants,
+        status: 'ACTIVE',
+        startedAt: nowIso,
+        durationSec: 0,
+      });
+      setLiveTeamCalls((prev) =>
+        upsertById(
+          prev,
+          {
+            id: callId,
+            workspaceId: wsId,
+            teamId: teamObj?.id || foundMeeting.teamId || 'general',
+            teamName: teamObj?.name || 'Meeting',
+            title: foundMeeting.title.slice(0, 140),
+            mode: 'VIDEO',
+            callType: 'VIDEO',
+            initiatorUid: foundMeeting.organizerUid,
+            initiatorName: foundMeeting.organizerName.slice(0, 80),
+            participantUids: participants,
+            activeParticipantUids: [userProfile.uid],
+            status: 'ACTIVE',
+            coControlGranted: false,
+            startedAt: nowIso,
+            updatedAt: nowIso,
+            meetingId: foundMeeting.id,
+            meetingAgenda: foundMeeting.agenda,
+          },
+          30,
+        ),
+      );
+    }
+  }, [userProfile, enterprise.meetings, enterprise.workspace, liveTeamCalls]);
 
   if (!authReady && !isDemoMode) {
     return (
@@ -5511,6 +5624,7 @@ function ChatMeWorkspace() {
     setGroupCallFlags({
       screenShare: false,
       coScreen: call.mode === 'SCREEN' || call.mode === 'COSCREEN',
+      skipLobby: false,
     });
     setActiveLiveCallId(call.id);
     setActiveGroupCall({
@@ -5536,6 +5650,342 @@ function ChatMeWorkspace() {
       }).catch(() => undefined);
     } else {
       broadcastTeamDemo({ type: 'call_upsert', wsId, call: updatedCall });
+    }
+  };
+
+  const handleJoinScheduledMeeting = (meeting: MeetingItem, explicitTeam?: WorkspaceTeam) => {
+    unlockAudio();
+    const wsId = enterprise.workspace?.id || 'personal';
+    const wsTeams = enterprise.workspace?.teams || [];
+    const linkedChannel = enterprise.channels.find((c) => c.id === meeting.channelId);
+    const resolvedTeam =
+      explicitTeam ||
+      (meeting.teamId ? wsTeams.find((t) => t.id === meeting.teamId) : undefined) ||
+      wsTeams.find((t) => linkedChannel?.teamId === t.id) ||
+      wsTeams.find((t) =>
+        meeting.channelId.toLowerCase().includes(t.id.toLowerCase()),
+      ) ||
+      wsTeams[0];
+    const teamId = resolvedTeam?.id || meeting.channelId || 'general';
+    const teamName = resolvedTeam?.name || linkedChannel?.name || 'Workspace';
+
+    const existingActive = liveTeamCalls.find(
+      (c) =>
+        c.status === 'ACTIVE' &&
+        (c.meetingId === meeting.id || c.id === `gcall_${meeting.id}`),
+    );
+    if (existingActive) {
+      handleJoinLiveTeamCall({
+        ...existingActive,
+        meetingId: meeting.id,
+        meetingAgenda: meeting.agenda,
+      });
+      return;
+    }
+
+    const callId = `gcall_${meeting.id}`;
+    const nowIso = new Date().toISOString();
+    const participants = Array.from(
+      new Set([
+        userProfile.uid,
+        meeting.organizerUid,
+        ...Object.keys(meeting.rsvps || {}),
+        ...(resolvedTeam?.memberUids || []),
+      ].filter(Boolean)),
+    );
+
+    const callDoc: LiveTeamCallDoc = {
+      id: callId,
+      workspaceId: wsId,
+      teamId,
+      teamName: teamName.slice(0, 100),
+      title: meeting.title.slice(0, 140),
+      mode: 'VIDEO',
+      callType: 'VIDEO',
+      initiatorUid: meeting.organizerUid || userProfile.uid,
+      initiatorName:
+        meeting.organizerName?.slice(0, 80) ||
+        enterprise.members.find((m) => m.uid === meeting.organizerUid)?.displayName?.slice(0, 80) ||
+        userProfile.displayName.slice(0, 80),
+      participantUids: participants,
+      activeParticipantUids: [userProfile.uid],
+      status: 'ACTIVE',
+      coControlGranted: false,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      meetingId: meeting.id,
+      meetingAgenda: meeting.agenda,
+    };
+
+    setMeetingRoomStates((prev) => {
+      if (prev[callId]) return prev;
+      return {
+        ...prev,
+        [callId]: {
+          ...createEmptyMeetingRoomState(),
+          notes: meeting.notes || '',
+          actionItems: meeting.actionItems || [],
+          updatedAt: nowIso,
+        },
+      };
+    });
+    setLiveTeamCalls((prev) => upsertById(prev, callDoc, 30));
+    setDismissedLiveCallIds((prev) => prev.filter((id) => id !== callId));
+    setGroupCallFlags({ screenShare: false, coScreen: false, skipLobby: false });
+    setActiveLiveCallId(callId);
+    setActiveGroupCall({
+      id: callId,
+      scopeType: 'channel',
+      scopeId: teamId,
+      title: meeting.title,
+      callType: 'VIDEO',
+      initiatorUid: callDoc.initiatorUid,
+      participantUids: participants,
+      status: 'ACTIVE',
+      startedAt: nowIso,
+      durationSec: 0,
+    });
+
+    if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+      publishTeamLiveEvent(
+        {
+          kind: 'call',
+          call: {
+            ...callDoc,
+            participantUids: callDoc.participantUids.slice(0, 30),
+            activeParticipantUids: callDoc.activeParticipantUids.slice(0, 30),
+          },
+        },
+        teamId,
+      );
+      if (callDoc.initiatorUid === userProfile.uid) {
+        // Strip non-schema fields (meetingId, meetingAgenda) before Firestore teamCalls write.
+        const firestoreCallDoc = {
+          id: callDoc.id,
+          workspaceId: callDoc.workspaceId,
+          teamId: callDoc.teamId,
+          teamName: callDoc.teamName,
+          title: callDoc.title,
+          mode: callDoc.mode,
+          callType: callDoc.callType,
+          initiatorUid: callDoc.initiatorUid,
+          initiatorName: callDoc.initiatorName,
+          participantUids: callDoc.participantUids.slice(0, 200),
+          activeParticipantUids: callDoc.activeParticipantUids.slice(0, 200),
+          status: 'ACTIVE' as const,
+          coControlGranted: false,
+          startedAt: callDoc.startedAt,
+          updatedAt: serverTimestamp(),
+        };
+        void setDoc(doc(db, 'workspaces', wsId, 'teamCalls', callId), firestoreCallDoc).catch(
+          () => undefined,
+        );
+      }
+      emitTeamAlert({
+        teamId,
+        teamName,
+        kind: 'meeting',
+        title: 'Meeting Started',
+        body: `${userProfile.displayName} opened "${meeting.title}". Join now.`,
+        actionRefId: meeting.id,
+      });
+    } else {
+      broadcastTeamDemo({ type: 'call_upsert', wsId, call: callDoc });
+      emitTeamAlert({
+        teamId,
+        teamName,
+        kind: 'meeting',
+        title: 'Meeting Started',
+        body: `${userProfile.displayName} opened "${meeting.title}". Join now.`,
+        actionRefId: meeting.id,
+      });
+    }
+  };
+
+  const commitRoomStateDemo = (
+    callId: string,
+    nextState: MeetingRoomLiveState,
+    wsId?: string,
+  ) => {
+    setMeetingRoomStates((prev) => ({ ...prev, [callId]: nextState }));
+    broadcastTeamDemo({
+      type: 'meeting_room_state',
+      wsId: wsId || enterprise.workspace?.id || 'personal',
+      callId,
+      state: nextState,
+    });
+  };
+
+  const handleSendMeetingChat = (body: string) => {
+    const trimmed = body.trim();
+    if (!trimmed || !activeLiveCallId) return;
+    const callDoc = liveTeamCalls.find((c) => c.id === activeLiveCallId);
+    const teamId = callDoc?.teamId || activeGroupCall?.scopeId;
+    const nowIso = new Date().toISOString();
+    const message = {
+      id: makeClientId('mchat'),
+      callId: activeLiveCallId,
+      senderUid: userProfile.uid,
+      senderName: userProfile.displayName.slice(0, 80),
+      body: trimmed.slice(0, 1200),
+      createdAt: nowIso,
+    };
+    const prevRoom = meetingRoomStates[activeLiveCallId] || createEmptyMeetingRoomState();
+    const nextRoom: MeetingRoomLiveState = {
+      ...prevRoom,
+      chat: [...prevRoom.chat.filter((m) => m.id !== message.id), message].slice(-120),
+      updatedAt: nowIso,
+    };
+    setMeetingRoomStates((prev) => ({ ...prev, [activeLiveCallId]: nextRoom }));
+    if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace?.id !== 'personal') {
+      publishTeamLiveEvent(
+        { kind: 'meeting_chat', callId: activeLiveCallId, message },
+        teamId,
+      );
+    } else {
+      commitRoomStateDemo(activeLiveCallId, nextRoom, callDoc?.workspaceId);
+    }
+  };
+
+  const handleToggleMeetingHand = (raised: boolean) => {
+    if (!activeLiveCallId) return;
+    const callDoc = liveTeamCalls.find((c) => c.id === activeLiveCallId);
+    const teamId = callDoc?.teamId || activeGroupCall?.scopeId;
+    const nowIso = new Date().toISOString();
+    const prevRoom = meetingRoomStates[activeLiveCallId] || createEmptyMeetingRoomState();
+    const handSet = new Set(prevRoom.raisedHandUids);
+    if (raised) handSet.add(userProfile.uid);
+    else handSet.delete(userProfile.uid);
+    const nextRoom: MeetingRoomLiveState = {
+      ...prevRoom,
+      raisedHandUids: Array.from(handSet),
+      updatedAt: nowIso,
+    };
+    setMeetingRoomStates((prev) => ({ ...prev, [activeLiveCallId]: nextRoom }));
+    if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace?.id !== 'personal') {
+      publishTeamLiveEvent(
+        {
+          kind: 'meeting_hand',
+          callId: activeLiveCallId,
+          uid: userProfile.uid,
+          raised,
+          updatedAt: nowIso,
+        },
+        teamId,
+      );
+    } else {
+      commitRoomStateDemo(activeLiveCallId, nextRoom, callDoc?.workspaceId);
+    }
+  };
+
+  const handleSendMeetingReaction = (emoji: string) => {
+    if (!activeLiveCallId || !emoji) return;
+    const callDoc = liveTeamCalls.find((c) => c.id === activeLiveCallId);
+    const teamId = callDoc?.teamId || activeGroupCall?.scopeId;
+    const nowIso = new Date().toISOString();
+    const reaction = {
+      id: makeClientId('mrxn'),
+      callId: activeLiveCallId,
+      uid: userProfile.uid,
+      name: userProfile.displayName.slice(0, 60),
+      emoji: emoji.slice(0, 12),
+      createdAt: nowIso,
+    };
+    const prevRoom = meetingRoomStates[activeLiveCallId] || createEmptyMeetingRoomState();
+    const nextRoom: MeetingRoomLiveState = {
+      ...prevRoom,
+      reactions: [...prevRoom.reactions, reaction].slice(-30),
+      updatedAt: nowIso,
+    };
+    setMeetingRoomStates((prev) => ({ ...prev, [activeLiveCallId]: nextRoom }));
+    if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace?.id !== 'personal') {
+      publishTeamLiveEvent(
+        { kind: 'meeting_reaction', callId: activeLiveCallId, reaction },
+        teamId,
+      );
+    } else {
+      commitRoomStateDemo(activeLiveCallId, nextRoom, callDoc?.workspaceId);
+    }
+  };
+
+  const handleUpdateMeetingControls = (patch: {
+    locked?: boolean;
+    waitingRoomEnabled?: boolean;
+    muteAllSeq?: number;
+    waitingAddUid?: string;
+    admitUid?: string;
+    admitAll?: boolean;
+    removeUid?: string;
+    coHostUid?: string;
+    coHostGranted?: boolean;
+    notes?: string;
+    actionItems?: string[];
+  }) => {
+    if (!activeLiveCallId) return;
+    const callDoc = liveTeamCalls.find((c) => c.id === activeLiveCallId);
+    const teamId = callDoc?.teamId || activeGroupCall?.scopeId;
+    const nowIso = new Date().toISOString();
+    const prevRoom = meetingRoomStates[activeLiveCallId] || createEmptyMeetingRoomState();
+    const nextRoom: MeetingRoomLiveState = {
+      ...prevRoom,
+      raisedHandUids: [...prevRoom.raisedHandUids],
+      waitingUids: [...prevRoom.waitingUids],
+      admittedUids: [...prevRoom.admittedUids],
+      removedUids: [...prevRoom.removedUids],
+      coHostUids: [...prevRoom.coHostUids],
+      chat: [...prevRoom.chat],
+      reactions: [...prevRoom.reactions],
+      actionItems: [...prevRoom.actionItems],
+      updatedAt: nowIso,
+    };
+    if (typeof patch.locked === 'boolean') nextRoom.locked = patch.locked;
+    if (typeof patch.waitingRoomEnabled === 'boolean') {
+      nextRoom.waitingRoomEnabled = patch.waitingRoomEnabled;
+    }
+    if (typeof patch.muteAllSeq === 'number' && patch.muteAllSeq > nextRoom.muteAllSeq) {
+      nextRoom.muteAllSeq = patch.muteAllSeq;
+    }
+    if (patch.waitingAddUid && !nextRoom.admittedUids.includes(patch.waitingAddUid)) {
+      nextRoom.waitingUids = Array.from(new Set([...nextRoom.waitingUids, patch.waitingAddUid]));
+    }
+    if (patch.admitUid) {
+      nextRoom.waitingUids = nextRoom.waitingUids.filter((u) => u !== patch.admitUid);
+      nextRoom.admittedUids = Array.from(new Set([...nextRoom.admittedUids, patch.admitUid]));
+      nextRoom.removedUids = nextRoom.removedUids.filter((u) => u !== patch.admitUid);
+    }
+    if (patch.admitAll) {
+      nextRoom.admittedUids = Array.from(
+        new Set([...nextRoom.admittedUids, ...nextRoom.waitingUids]),
+      );
+      nextRoom.waitingUids = [];
+    }
+    if (patch.removeUid) {
+      nextRoom.removedUids = Array.from(new Set([...nextRoom.removedUids, patch.removeUid]));
+      nextRoom.waitingUids = nextRoom.waitingUids.filter((u) => u !== patch.removeUid);
+      nextRoom.admittedUids = nextRoom.admittedUids.filter((u) => u !== patch.removeUid);
+    }
+    if (patch.coHostUid) {
+      const coHosts = new Set(nextRoom.coHostUids);
+      if (patch.coHostGranted === false) coHosts.delete(patch.coHostUid);
+      else coHosts.add(patch.coHostUid);
+      nextRoom.coHostUids = Array.from(coHosts);
+    }
+    if (typeof patch.notes === 'string') nextRoom.notes = patch.notes;
+    if (Array.isArray(patch.actionItems)) nextRoom.actionItems = patch.actionItems;
+
+    setMeetingRoomStates((prev) => ({ ...prev, [activeLiveCallId]: nextRoom }));
+    if (!isDemoMode && fbUser && fbUser.emailVerified && enterprise.workspace?.id !== 'personal') {
+      publishTeamLiveEvent(
+        {
+          kind: 'meeting_control',
+          callId: activeLiveCallId,
+          ...patch,
+          updatedAt: nowIso,
+        },
+        teamId,
+      );
+    } else {
+      commitRoomStateDemo(activeLiveCallId, nextRoom, callDoc?.workspaceId);
     }
   };
 
@@ -6148,6 +6598,7 @@ function ChatMeWorkspace() {
           setSelectedTeamIdForHub(teamId);
         }}
         onJoinCall={handleJoinLiveTeamCall}
+        onJoinMeeting={(meeting, team) => handleJoinScheduledMeeting(meeting, team)}
       />
       {pendingInvite && (
         <div
@@ -7380,6 +7831,9 @@ function ChatMeWorkspace() {
                 status,
               });
             }
+          }}
+          onJoinMeeting={(meeting) => {
+            handleJoinScheduledMeeting(meeting);
           }}
           onPostMeetingNotesToChannel={(meetingId, notes, actionItems) => {
             const m = enterprise.meetings.find((item) => item.id === meetingId);
@@ -8635,12 +9089,32 @@ function ChatMeWorkspace() {
       <GroupCallOverlay
         call={activeGroupCall}
         members={enterprise.members}
+        currentUid={userProfile.uid}
         currentUserName={userProfile.displayName}
+        meetingId={activeLiveCallDoc?.meetingId || activeLiveCallDoc?.id}
+        meetingAgenda={activeLiveCallDoc?.meetingAgenda}
+        linkedMeetingNotes={
+          activeLiveCallDoc?.meetingId
+            ? enterprise.meetings.find((m) => m.id === activeLiveCallDoc.meetingId)?.notes
+            : undefined
+        }
+        linkedMeetingActionItems={
+          activeLiveCallDoc?.meetingId
+            ? enterprise.meetings.find((m) => m.id === activeLiveCallDoc.meetingId)?.actionItems
+            : undefined
+        }
+        canPostNotesToChannel={Boolean(
+          activeLiveCallDoc?.meetingId ||
+            workspaceChannels.some((c) => c.teamId === activeLiveCallDoc?.teamId) ||
+            workspaceChannels[0],
+        )}
         initialScreenShare={groupCallFlags.screenShare}
         initialCoScreen={groupCallFlags.coScreen}
+        skipLobby={Boolean(groupCallFlags.skipLobby)}
         remoteCoControlGranted={activeLiveCallDoc?.coControlGranted}
         remoteStrokesJson={activeLiveCallDoc?.strokesJson}
         remotePinsJson={activeLiveCallDoc?.pinsJson}
+        roomState={activeLiveCallId ? meetingRoomStates[activeLiveCallId] : undefined}
         isInitiator={Boolean(activeLiveCallDoc && activeLiveCallDoc.initiatorUid === userProfile.uid)}
         onSyncCoScreen={handleSyncCoScreen}
         onToggleScreenShare={(sharing) => {
@@ -8655,6 +9129,58 @@ function ChatMeWorkspace() {
               : `${userProfile.displayName} stopped screen preview on ${activeLiveCallDoc.title}.`,
             actionRefId: activeLiveCallDoc.id,
           });
+        }}
+        onSendMeetingChat={handleSendMeetingChat}
+        onToggleRaiseHand={handleToggleMeetingHand}
+        onSendReaction={handleSendMeetingReaction}
+        onUpdateMeetingControls={handleUpdateMeetingControls}
+        onSaveMeetingNotes={(notes, actionItems, postToChannel) => {
+          const mId = activeLiveCallDoc?.meetingId;
+          if (mId) {
+            setEnterprise((prev) => ({
+              ...prev,
+              meetings: prev.meetings.map((item) =>
+                item.id === mId
+                  ? {
+                      ...item,
+                      notes,
+                      actionItems,
+                      ...(postToChannel ? { postedSummaryToChannel: true } : {}),
+                    }
+                  : item,
+              ),
+            }));
+            const targetM = enterprise.meetings.find((m) => m.id === mId);
+            if (
+              !isDemoMode &&
+              fbUser &&
+              fbUser.emailVerified &&
+              targetM?.workspaceId &&
+              targetM.workspaceId !== 'personal'
+            ) {
+              void updateDoc(doc(db, 'workspaces', targetM.workspaceId, 'meetings', mId), {
+                notes: notes.slice(0, 4000),
+                actionItems: actionItems.slice(0, 30),
+                ...(postToChannel ? { postedSummaryToChannel: true } : {}),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }
+          if (postToChannel) {
+            const targetChId =
+              (mId ? enterprise.meetings.find((m) => m.id === mId)?.channelId : undefined) ||
+              workspaceChannels.find((c) => c.teamId === activeLiveCallDoc?.teamId)?.id ||
+              workspaceChannels[0]?.id;
+            if (targetChId) {
+              const actionSummary =
+                actionItems.length > 0 ? `\nAction items:\n• ${actionItems.join('\n• ')}` : '';
+              postChannelMessage(
+                targetChId,
+                `Meeting notes for "${activeGroupCall?.title || 'Team Meeting'}":\n${notes || 'No notes entered.'}${actionSummary}`,
+                { isBot: true },
+              );
+            }
+          }
         }}
         onEndCall={handleEndGroupCall}
         onEndCallForAll={handleEndGroupCallForAll}

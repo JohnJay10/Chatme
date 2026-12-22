@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckSquare,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   FileCheck2,
@@ -23,6 +24,8 @@ import { formatBytes, formatDurationSec, formatTimeShort, type ContactItem } fro
 import {
   buildGoogleCalendarUrl,
   buildMeetingIcsContent,
+  buildMeetingJoinUrl,
+  formatMeetingCode,
   searchSharedDocuments,
   type ApprovalRequest,
   type FollowUpReminder,
@@ -103,6 +106,7 @@ interface WorkHubPanelProps {
     endIso: string;
   }) => void;
   onRsvpMeeting: (meetingId: string, status: RsvpStatus) => void;
+  onJoinMeeting?: (meeting: MeetingItem) => void;
   onPostMeetingNotesToChannel: (meetingId: string, notes: string, actionItems: string[]) => void;
   onSendScheduledNow: (schedId: string) => void;
   onCancelScheduled: (schedId: string) => void;
@@ -141,6 +145,7 @@ export function WorkHubPanel({
   onUploadDocumentVersion,
   onCreateMeeting,
   onRsvpMeeting,
+  onJoinMeeting,
   onPostMeetingNotesToChannel,
   onSendScheduledNow,
   onCancelScheduled,
@@ -1055,11 +1060,35 @@ export function WorkHubPanel({
                           <h4 className="text-sm font-bold text-slate-900">{m.title}</h4>
                           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                             {new Date(m.startIso).toLocaleString()} ·{' '}
-                            {channelNameById.get(m.channelId) || '#general'} · {goingCount} going
+                            {channelNameById.get(m.channelId) || '#general'} · {goingCount} going · Code{' '}
+                            {formatMeetingCode(m.id)}
                           </p>
                           <p className="text-xs text-slate-600 mt-1">{m.agenda}</p>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {onJoinMeeting && (
+                            <button
+                              type="button"
+                              onClick={() => onJoinMeeting(m)}
+                              className="min-h-[36px] px-3.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Video className="w-3.5 h-3.5" />
+                              Join Meeting
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard
+                                ?.writeText(buildMeetingJoinUrl(m.id))
+                                .catch(() => undefined);
+                            }}
+                            aria-label={`Copy invite link for ${m.title}`}
+                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 text-xs font-semibold hover:bg-[#EBF2FC] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-[#0E4DA4]" />
+                            Copy Link
+                          </button>
                           <button
                             type="button"
                             onClick={() => downloadMeetingIcs(m)}
