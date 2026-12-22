@@ -20,6 +20,7 @@ import { Avatar } from './Avatar';
 import {
   canMemberManageAdmins,
   computeTeamProgress,
+  doesMeetingBelongToTeam,
   type LiveTeamCallDoc,
   type MeetingItem,
   type StandupStatus,
@@ -213,8 +214,8 @@ export function TeamRoomModal({
   const fallbackChannelId = linkedChannel?.id || `ch_${team.id}`;
 
   const teamTasks = tasks.filter((t) => effectiveMemberUids.includes(t.assigneeUid));
-  const teamMeetings = meetings.filter(
-    (m) => m.channelId === linkedChannel?.id || m.title.toLowerCase().includes(team.name.toLowerCase()),
+  const teamMeetings = meetings.filter((m) =>
+    doesMeetingBelongToTeam(m, team, channels, effectiveMemberUids),
   );
   const teamStandups = standups.filter((s) => s.teamId === team.id);
   const teamPolls = polls.filter((p) => p.teamId === team.id);
@@ -459,7 +460,9 @@ export function TeamRoomModal({
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900">Team Chat</p>
                       <p className="text-[11px] text-slate-500 truncate">
-                        {linkedChannel ? `#${linkedChannel.name}` : 'No channel yet'}
+                        {linkedChannel
+                          ? `#${linkedChannel.name}`
+                          : 'Create a channel first'}
                       </p>
                     </div>
                   </button>
@@ -851,6 +854,9 @@ export function TeamRoomModal({
                             <p className="text-xs text-slate-500">
                               {new Date(m.startIso).toLocaleString()} · {m.agenda}
                             </p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Scheduled by {m.organizerName}
+                            </p>
                           </div>
                           <button
                             type="button"
@@ -867,7 +873,10 @@ export function TeamRoomModal({
                               <button
                                 key={status}
                                 type="button"
-                                onClick={() => onRsvpMeeting(m.id, status)}
+                                onClick={() => {
+                                  onRsvpMeeting(m.id, status);
+                                  flashNotice(`RSVP updated to "${status}" — synced with team.`);
+                                }}
                                 className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold capitalize cursor-pointer ${
                                   myRsvp === status
                                     ? 'bg-[#EBF2FC] text-[#0E4DA4]'
@@ -881,12 +890,13 @@ export function TeamRoomModal({
                           {linkedChannel && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
                                 onPostToTeamChat(
                                   linkedChannel.id,
                                   `Meeting update — ${m.title} (${new Date(m.startIso).toLocaleString()}): ${m.agenda}`,
-                                )
-                              }
+                                );
+                                flashNotice(`Posted meeting update to #${linkedChannel.name}.`);
+                              }}
                               className="text-[11px] font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
                             >
                               Post to #{linkedChannel.name}

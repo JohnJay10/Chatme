@@ -51,6 +51,7 @@ interface GroupCallOverlayProps {
     strokesJson?: string;
     pinsJson?: string;
   }) => void;
+  onToggleScreenShare?: (sharing: boolean) => void;
   onEndCall: () => void;
   onEndCallForAll?: () => void;
 }
@@ -66,6 +67,7 @@ export function GroupCallOverlay({
   remotePinsJson,
   isInitiator = false,
   onSyncCoScreen,
+  onToggleScreenShare,
   onEndCall,
   onEndCallForAll,
 }: GroupCallOverlayProps) {
@@ -87,12 +89,14 @@ export function GroupCallOverlay({
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const manuallyHidCoScreenRef = useRef(false);
 
-  const stopScreenShare = () => {
+  const stopScreenShare = (notify = false) => {
     const stream = screenStreamRef.current;
     if (stream) {
       stream.getTracks().forEach((track) => track.stop());
       screenStreamRef.current = null;
+      if (notify && onToggleScreenShare) onToggleScreenShare(false);
     }
     setScreenStream(null);
   };
@@ -113,12 +117,15 @@ export function GroupCallOverlay({
       });
       screenStreamRef.current = stream;
       setScreenStream(stream);
+      manuallyHidCoScreenRef.current = false;
       setCoScreenOpen(true);
+      if (onToggleScreenShare) onToggleScreenShare(true);
       const [track] = stream.getVideoTracks();
       if (track) {
         track.addEventListener('ended', () => {
           screenStreamRef.current = null;
           setScreenStream(null);
+          if (onToggleScreenShare) onToggleScreenShare(false);
         });
       }
     } catch {
@@ -130,18 +137,35 @@ export function GroupCallOverlay({
   };
 
   useEffect(() => {
-    setCoScreenOpen(initialCoScreen || initialScreenShare);
+    manuallyHidCoScreenRef.current = false;
+    setCoScreenOpen(
+      initialCoScreen ||
+        initialScreenShare ||
+        Boolean(remoteCoControlGranted) ||
+        Boolean(remoteStrokesJson && remoteStrokesJson !== '[]') ||
+        Boolean(remotePinsJson && remotePinsJson !== '[]'),
+    );
     setMuted(false);
     setVideoOff(call?.callType !== 'VIDEO');
     setScreenNotice(null);
-    setCoControlGranted(false);
-    setStrokes([]);
-    setPins([]);
+    setCoControlGranted(Boolean(remoteCoControlGranted));
+    try {
+      const parsedStrokes = remoteStrokesJson ? (JSON.parse(remoteStrokesJson) as DrawStroke[]) : [];
+      setStrokes(Array.isArray(parsedStrokes) ? parsedStrokes : []);
+    } catch {
+      setStrokes([]);
+    }
+    try {
+      const parsedPins = remotePinsJson ? (JSON.parse(remotePinsJson) as StickyPin[]) : [];
+      setPins(Array.isArray(parsedPins) ? parsedPins : []);
+    } catch {
+      setPins([]);
+    }
     if (call && initialScreenShare) {
       void startScreenShare();
     }
     return () => {
-      stopScreenShare();
+      stopScreenShare(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [call?.id]);
@@ -159,6 +183,9 @@ export function GroupCallOverlay({
   useEffect(() => {
     if (typeof remoteCoControlGranted === 'boolean') {
       setCoControlGranted(remoteCoControlGranted);
+      if (remoteCoControlGranted && !manuallyHidCoScreenRef.current) {
+        setCoScreenOpen(true);
+      }
     }
   }, [remoteCoControlGranted]);
 
@@ -166,7 +193,12 @@ export function GroupCallOverlay({
     if (!remoteStrokesJson) return;
     try {
       const parsed = JSON.parse(remoteStrokesJson) as DrawStroke[];
-      if (Array.isArray(parsed)) setStrokes(parsed);
+      if (Array.isArray(parsed)) {
+        setStrokes(parsed);
+        if (parsed.length > 0 && !manuallyHidCoScreenRef.current) {
+          setCoScreenOpen(true);
+        }
+      }
     } catch {
       // Ignore malformed remote JSON
     }
@@ -176,7 +208,12 @@ export function GroupCallOverlay({
     if (!remotePinsJson) return;
     try {
       const parsed = JSON.parse(remotePinsJson) as StickyPin[];
-      if (Array.isArray(parsed)) setPins(parsed);
+      if (Array.isArray(parsed)) {
+        setPins(parsed);
+        if (parsed.length > 0 && !manuallyHidCoScreenRef.current) {
+          setCoScreenOpen(true);
+        }
+      }
     } catch {
       // Ignore malformed remote JSON
     }
@@ -268,7 +305,7 @@ export function GroupCallOverlay({
   };
 
   const handleLeave = () => {
-    stopScreenShare();
+    stopScreenShare(false);
     onEndCall();
   };
 
@@ -292,9 +329,9 @@ export function GroupCallOverlay({
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               {screenStream
-                ? 'Screen Sharing Live'
+                ? 'Screen preview active · Co-Screen notes & drawings sync live'
                 : coScreenOpen
-                ? 'Co-Screen Collaboration Board'
+                ? 'Co-Screen Collaboration Board · Synced live'
                 : call.callType === 'VIDEO'
                 ? 'Group Video Call'
                 : 'Group Voice Call'}{' '}
@@ -302,7 +339,10 @@ export function GroupCallOverlay({
               {coControlGranted ? ' · Remote Co-Control Granted' : ''}
             </p>
           </div>
-          <span className="text-xs font-mono text-emerald-400 tabular-nums shrink-0">LIVE</span>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-xs font-semibold text-emerald-300 tabular-nums shrink-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            LIVE · Team notified
+          </span>
         </div>
 
         {screenNotice && (
@@ -621,7 +661,7 @@ export function GroupCallOverlay({
 
           <button
             type="button"
-            onClick={() => (screenStream ? stopScreenShare() : void startScreenShare())}
+            onClick={() => (screenStream ? stopScreenShare(true) : void startScreenShare())}
             aria-label={screenStream ? 'Stop sharing screen' : 'Share screen'}
             className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               screenStream
@@ -635,7 +675,12 @@ export function GroupCallOverlay({
 
           <button
             type="button"
-            onClick={() => setCoScreenOpen((v) => !v)}
+            onClick={() =>
+              setCoScreenOpen((v) => {
+                manuallyHidCoScreenRef.current = v;
+                return !v;
+              })
+            }
             aria-label={coScreenOpen ? 'Hide co-screen board' : 'Open co-screen board'}
             className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               coScreenOpen
@@ -661,7 +706,7 @@ export function GroupCallOverlay({
             <button
               type="button"
               onClick={() => {
-                stopScreenShare();
+                stopScreenShare(false);
                 onEndCallForAll();
               }}
               aria-label="End call for everyone"

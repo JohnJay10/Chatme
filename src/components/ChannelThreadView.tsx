@@ -28,6 +28,7 @@ import {
   getAnnouncementReadAnalytics,
   isMemberAccessActive,
   isMessageExpiredByTimer,
+  isTeamLiveEventMessage,
   type BotInteractiveButton,
   type ChannelMessage,
   type Workspace,
@@ -104,14 +105,15 @@ export function ChannelThreadView({
           (m) =>
             !m.parentMessageId &&
             !m.deletedAt &&
-            !isMessageExpiredByTimer(m.expiresAt),
+            !isMessageExpiredByTimer(m.expiresAt) &&
+            !isTeamLiveEventMessage(m.body),
         )
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     [messages],
   );
 
   const replyCounts = useMemo(
-    () => countThreadRepliesByParent(messages),
+    () => countThreadRepliesByParent(messages.filter((m) => !isTeamLiveEventMessage(m.body))),
     [messages],
   );
 
@@ -149,7 +151,7 @@ export function ChannelThreadView({
   return (
     <main className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 relative animate-chatme-screen-in">
       {/* Header */}
-      <header className="min-h-16 px-3 sm:px-5 pt-[env(safe-area-inset-top)] bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+      <header className="min-h-16 px-3 sm:px-5 md:pr-[132px] pt-[env(safe-area-inset-top)] bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <button
             type="button"

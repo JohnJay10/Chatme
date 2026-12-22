@@ -541,7 +541,7 @@ export function ChatThread({
       />
 
       {/* Chat Header */}
-      <header className="min-h-16 px-3 sm:px-4 pt-[env(safe-area-inset-top)] bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
+      <header className="min-h-16 px-3 sm:px-4 md:pr-[132px] pt-[env(safe-area-inset-top)] bg-white border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"

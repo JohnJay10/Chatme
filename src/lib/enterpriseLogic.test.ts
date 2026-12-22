@@ -17,7 +17,10 @@ import {
   computeTeamProgress,
   countThreadRepliesByParent,
   countUnreadTeamAlerts,
+  doesMeetingBelongToTeam,
+  encodeTeamLiveEvent,
   evaluateFocusRouting,
+  foldTeamLiveEvents,
   formatTeamCallModeLabel,
   generateScopedApiKeyMaterial,
   getAnnouncementReadAnalytics,
@@ -27,7 +30,9 @@ import {
   isAlertUnreadForUser,
   isMemberAccessActive,
   isMessageExpiredByTimer,
+  isTeamLiveEventMessage,
   parseSlashCommand,
+  parseTeamLiveEvent,
   searchSharedDocuments,
   toggleMemberInTeam,
   toggleTeamPollVote,
@@ -556,5 +561,245 @@ test('team activity alert unread tracking, labels, and idempotent upsert', () =>
   assert.equal(merged.length, 1);
   assert.equal(merged[0].title, 'Updated');
 });
+
+test('team live event codec and deterministic fold over channelMessages', () => {
+  const rawCall = encodeTeamLiveEvent({
+    kind: 'call',
+    call: {
+      id: 'c1',
+      workspaceId: 'w1',
+      teamId: 't1',
+      teamName: 'Core',
+      title: 'Core Video Call',
+      mode: 'VIDEO',
+      callType: 'VIDEO',
+      initiatorUid: 'u1',
+      initiatorName: 'John',
+      participantUids: ['u1', 'u2'],
+      activeParticipantUids: ['u1'],
+      status: 'ACTIVE',
+      coControlGranted: false,
+      startedAt: '2026-05-01T10:00:00Z',
+      updatedAt: '2026-05-01T10:00:00Z',
+    },
+  });
+  assert.ok(rawCall && isTeamLiveEventMessage(rawCall));
+  assert.equal(isTeamLiveEventMessage('Hello team!'), false);
+  assert.equal(parseTeamLiveEvent('Hello team!'), null);
+  assert.equal(parseTeamLiveEvent('[[CHATME_TEAM_LIVE]]{not-json'), null);
+
+  const rawJoin = encodeTeamLiveEvent({
+    kind: 'call_join',
+    callId: 'c1',
+    uid: 'u2',
+    updatedAt: '2026-05-01T10:01:00Z',
+  });
+  const rawCoScreen = encodeTeamLiveEvent({
+    kind: 'coscreen',
+    callId: 'c1',
+    coControlGranted: true,
+    pinsJson: '[{"id":"p1","x":10,"y":20,"text":"Fix nav","author":"John"}]',
+    updatedAt: '2026-05-01T10:02:00Z',
+  });
+  const rawPoll = encodeTeamLiveEvent({
+    kind: 'poll',
+    poll: {
+      id: 'p1',
+      workspaceId: 'w1',
+      teamId: 't1',
+      question: 'Release now?',
+      options: [
+        { id: 'o1', label: 'Yes', voterUids: [] },
+        { id: 'o2', label: 'No', voterUids: [] },
+      ],
+      createdByUid: 'u1',
+      createdByName: 'John',
+      createdAt: '2026-05-01T10:03:00Z',
+    },
+  });
+  const rawVote = encodeTeamLiveEvent({
+    kind: 'poll_vote',
+    pollId: 'p1',
+    optionId: 'o1',
+    voterUid: 'u2',
+  });
+  const rawAlert = encodeTeamLiveEvent({
+    kind: 'alert',
+    alert: {
+      id: 'a1',
+      workspaceId: 'w1',
+      teamId: 't1',
+      teamName: 'Core',
+      kind: 'call',
+      title: 'Live Video Call',
+      body: 'Join now',
+      actorUid: 'u1',
+      actorName: 'John',
+      seenByUids: ['u1'],
+      createdAt: '2026-05-01T10:00:05Z',
+    },
+  });
+  const rawSeen = encodeTeamLiveEvent({
+    kind: 'alert_seen',
+    alertIds: ['a1'],
+    uid: 'u2',
+  });
+  const rawEnd = encodeTeamLiveEvent({
+    kind: 'call_end',
+    callId: 'c1',
+    endForAll: true,
+    uid: 'u1',
+    updatedAt: '2026-05-01T10:05:00Z',
+  });
+
+  const events = [
+    { raw: rawEnd, t: '2026-05-01T10:05:00Z' },
+    { raw: rawCall, t: '2026-05-01T10:00:00Z' },
+    { raw: rawJoin, t: '2026-05-01T10:01:00Z' },
+    { raw: rawCoScreen, t: '2026-05-01T10:02:00Z' },
+    { raw: rawPoll, t: '2026-05-01T10:03:00Z' },
+    { raw: rawVote, t: '2026-05-01T10:04:00Z' },
+    { raw: rawAlert, t: '2026-05-01T10:00:05Z' },
+    { raw: rawSeen, t: '2026-05-01T10:04:30Z' },
+  ]
+    .map((x) => ({ payload: parseTeamLiveEvent(x.raw || ''), createdAt: x.t }))
+    .filter((x): x is { payload: NonNullable<typeof x.payload>; createdAt: string } => x.payload !== null);
+
+  const folded = foldTeamLiveEvents(events);
+  assert.equal(folded.calls.length, 1);
+  assert.equal(folded.calls[0].status, 'ENDED');
+  assert.equal(folded.calls[0].coControlGranted, true);
+  assert.equal(folded.calls[0].activeParticipantUids.length, 0);
+  assert.equal(folded.polls[0].options[0].voterUids[0], 'u2');
+  assert.deepEqual(folded.alerts[0].seenByUids, ['u1', 'u2']);
+
+  // Oversized coscreen strokes are gracefully trimmed below Firestore 4000-char limit
+  const hugeCoScreen = encodeTeamLiveEvent({
+    kind: 'coscreen',
+    callId: 'c1',
+    coControlGranted: true,
+    strokesJson: 'x'.repeat(5000),
+    updatedAt: '2026-05-01T10:02:00Z',
+  });
+  assert.ok(hugeCoScreen && hugeCoScreen.length <= 3900);
+  const parsedTrimmed = parseTeamLiveEvent(hugeCoScreen);
+  assert.equal(parsedTrimmed?.kind, 'coscreen');
+
+  // Meeting + RSVP events round-trip over channelMessages
+  const rawMeeting = encodeTeamLiveEvent({
+    kind: 'meeting',
+    meeting: {
+      id: 'm1',
+      workspaceId: 'ws1',
+      channelId: 'ch_t1',
+      title: 'Weekly Ops Sync',
+      agenda: 'Review Q3 blockers',
+      startIso: '2026-05-02T09:00:00Z',
+      endIso: '2026-05-02T09:45:00Z',
+      organizerUid: 'u1',
+      organizerName: 'Admin John',
+      rsvps: { u1: 'going' },
+      notes: '',
+      actionItems: [],
+      postedSummaryToChannel: false,
+      createdAt: '2026-05-01T10:06:00Z',
+    },
+  });
+  const rawRsvp = encodeTeamLiveEvent({
+    kind: 'meeting_rsvp',
+    meetingId: 'm1',
+    uid: 'u2',
+    status: 'maybe',
+  });
+  const foldedMeetings = foldTeamLiveEvents(
+    [
+      { raw: rawMeeting, t: '2026-05-01T10:06:00Z' },
+      { raw: rawRsvp, t: '2026-05-01T10:07:00Z' },
+    ]
+      .map((x) => ({ payload: parseTeamLiveEvent(x.raw || ''), createdAt: x.t }))
+      .filter((x): x is { payload: NonNullable<typeof x.payload>; createdAt: string } => x.payload !== null),
+  );
+  assert.equal(foldedMeetings.meetings.length, 1);
+  assert.equal(foldedMeetings.meetings[0].rsvps.u2, 'maybe');
+
+  // Team meeting visibility filter keeps fallback channel & general meetings visible
+  const teamA = { id: 't1', name: 'Ops', departmentId: 'd1', memberUids: ['u1', 'u2'] };
+  const teamB = { id: 't2', name: 'Legal', departmentId: 'd1', memberUids: ['u3'] };
+  assert.equal(
+    doesMeetingBelongToTeam(foldedMeetings.meetings[0], teamA, [], ['u1', 'u2']),
+    true,
+  );
+  assert.equal(
+    doesMeetingBelongToTeam(foldedMeetings.meetings[0], teamB, [], ['u3']),
+    false,
+  );
+  assert.equal(
+    doesMeetingBelongToTeam(
+      { ...foldedMeetings.meetings[0], channelId: 'ch-general' },
+      teamA,
+      [{ id: 'ch-general', workspaceId: 'ws1', name: 'general', topic: '', kind: 'standard', disappearingTtlSec: 0, aiSummaryOptIn: false, createdBy: 'u1', createdAt: '2026-05-01T00:00:00Z' }],
+      ['u1', 'u2'],
+    ),
+    true,
+  );
+
+  // Task + task status events round-trip over channelMessages
+  const rawTask = encodeTeamLiveEvent({
+    kind: 'task',
+    task: {
+      id: 'task1',
+      workspaceId: 'ws1',
+      title: 'Verify screen share notes',
+      description: '',
+      assigneeUid: 'u2',
+      assigneeName: 'Chidinma',
+      createdByUid: 'u1',
+      dueDate: '2026-05-05',
+      priority: 'high',
+      status: 'todo',
+      createdAt: '2026-05-01T10:08:00Z',
+      updatedAt: '2026-05-01T10:08:00Z',
+    },
+  });
+  const rawTaskStatus = encodeTeamLiveEvent({
+    kind: 'task_status',
+    taskId: 'task1',
+    status: 'done',
+    updatedAt: '2026-05-01T10:09:00Z',
+  });
+  const foldedTasks = foldTeamLiveEvents(
+    [
+      { raw: rawTask, t: '2026-05-01T10:08:00Z' },
+      { raw: rawTaskStatus, t: '2026-05-01T10:09:00Z' },
+    ]
+      .map((x) => ({ payload: parseTeamLiveEvent(x.raw || ''), createdAt: x.t }))
+      .filter((x): x is { payload: NonNullable<typeof x.payload>; createdAt: string } => x.payload !== null),
+  );
+  assert.equal(foldedTasks.tasks.length, 1);
+  assert.equal(foldedTasks.tasks[0].status, 'done');
+
+  // Progressive coscreen stroke trimming keeps latest strokes instead of dropping everything
+  const manyStrokes = Array.from({ length: 30 }, (_, i) => ({
+    id: `s${i}`,
+    color: '#38BDF8',
+    points: Array.from({ length: 10 }, (__, j) => ({ x: j * 10, y: i })),
+  }));
+  const trimmedCoScreen = encodeTeamLiveEvent({
+    kind: 'coscreen',
+    callId: 'c1',
+    coControlGranted: true,
+    strokesJson: JSON.stringify(manyStrokes),
+    updatedAt: '2026-05-01T10:10:00Z',
+  });
+  assert.ok(trimmedCoScreen && trimmedCoScreen.length <= 3900);
+  const parsedMany = parseTeamLiveEvent(trimmedCoScreen);
+  assert.equal(parsedMany?.kind, 'coscreen');
+  if (parsedMany?.kind === 'coscreen' && parsedMany.strokesJson) {
+    const kept = JSON.parse(parsedMany.strokesJson) as Array<{ id: string }>;
+    assert.ok(kept.length > 0 && kept.length < 30);
+    assert.equal(kept[kept.length - 1].id, 's29');
+  }
+});
+
 
 

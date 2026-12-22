@@ -85,17 +85,22 @@ import {
   canMemberManageAdmins,
   canMemberPostInChannel,
   computeDisappearingExpiryIso,
+  encodeTeamLiveEvent,
   evaluateFocusRouting,
+  foldTeamLiveEvents,
   formatTeamCallModeLabel,
   getDueFollowUpReminders,
   getDueScheduledMessages,
   getThreadReplies,
   isAlertUnreadForUser,
   isMemberAccessActive,
+  isTeamLiveEventMessage,
   parseSlashCommand,
+  parseTeamLiveEvent,
   toggleMemberInTeam,
   toggleTeamPollVote,
   upsertById,
+  type TeamLiveEventPayload,
   type ApprovalRequest,
   type BotInteractiveButton,
   type ChannelKind,
@@ -380,6 +385,7 @@ function ChatMeWorkspace() {
   const markingReadMsgIdsRef = useRef<Set<string>>(new Set());
   const seenLiveAlertIdsRef = useRef<Set<string>>(new Set());
   const teamAlertsInitDoneRef = useRef<string | null>(null);
+  const channelEventsInitDoneRef = useRef<string | null>(null);
   const teamBcRef = useRef<BroadcastChannel | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeWsIdForHubRef = useRef<string | undefined>(undefined);
@@ -1132,14 +1138,55 @@ function ChatMeWorkspace() {
       () => undefined,
     );
 
+    teamAlertsInitDoneRef.current = null;
+    channelEventsInitDoneRef.current = null;
+    seenLiveAlertIdsRef.current.clear();
+
+    const triggerRemoteTeamAlertToast = (alert: TeamActivityAlert) => {
+      if (soundEnabledRef.current) {
+        playMessageSound();
+      }
+      setLiveToastAlert(alert);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        setLiveToastAlert((cur) => (cur?.id === alert.id ? null : cur));
+      }, 6500);
+      const isHidden =
+        typeof document !== 'undefined' &&
+        (document.visibilityState !== 'visible' || !document.hasFocus());
+      if (isHidden) {
+        void showOutsideNotification({
+          title: `${alert.teamName}: ${alert.title}`,
+          body: alert.body,
+          tag: `chatme-team-alert-${alert.id}`,
+          vibrate: [140, 70, 140],
+          data: { teamId: alert.teamId },
+        });
+      }
+    };
+
     const unsubChannelMsgs = onSnapshot(
-      query(collection(db, 'workspaces', liveWorkspaceId, 'channelMessages'), limit(300)),
+      query(
+        collection(db, 'workspaces', liveWorkspaceId, 'channelMessages'),
+        orderBy('createdAt', 'desc'),
+        limit(250),
+      ),
       (snap) => {
         const grouped: Record<string, ChannelMessage[]> = {};
+        const liveEvents: Array<{ payload: TeamLiveEventPayload; createdAt: string }> = [];
         for (const msgDoc of snap.docs) {
           const md = msgDoc.data();
           const chId = String(md.channelId || '');
           if (!chId) continue;
+          const bodyStr = String(md.body || '');
+          const createdAtIso = toIso(md.createdAt);
+          if (isTeamLiveEventMessage(bodyStr)) {
+            const parsedEv = parseTeamLiveEvent(bodyStr);
+            if (parsedEv) {
+              liveEvents.push({ payload: parsedEv, createdAt: createdAtIso });
+            }
+            continue;
+          }
           const msgObj: ChannelMessage = {
             id: msgDoc.id,
             channelId: chId,
@@ -1147,7 +1194,7 @@ function ChatMeWorkspace() {
             senderUid: String(md.senderUid || ''),
             senderName: String(md.senderName || 'Member'),
             senderRole: md.senderRole as WorkspaceRole | undefined,
-            body: String(md.body || ''),
+            body: bodyStr,
             parentMessageId:
               typeof md.parentMessageId === 'string' ? md.parentMessageId : undefined,
             seenByUids: Array.isArray(md.seenByUids) ? (md.seenByUids as string[]) : [],
@@ -1157,7 +1204,7 @@ function ChatMeWorkspace() {
               : undefined,
             expiresAt: md.expiresAt ? toIso(md.expiresAt) : undefined,
             deletedAt: md.deletedAt ? toIso(md.deletedAt) : undefined,
-            createdAt: toIso(md.createdAt),
+            createdAt: createdAtIso,
           };
           if (!grouped[chId]) grouped[chId] = [];
           grouped[chId].push(msgObj);
@@ -1172,6 +1219,131 @@ function ChatMeWorkspace() {
           }
           return { ...prev, channelMessages: nextMap };
         });
+
+        if (liveEvents.length > 0) {
+          const folded = foldTeamLiveEvents(liveEvents);
+          if (folded.calls.length > 0) {
+            setLiveTeamCalls((prev) => {
+              let next = prev;
+              for (const callItem of folded.calls) {
+                const existing = next.find((c) => c.id === callItem.id);
+                if (!existing || callItem.updatedAt >= existing.updatedAt) {
+                  next = upsertById(next, callItem, 30);
+                }
+              }
+              return [...next].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+            });
+            const curCallId = activeLiveCallIdRef.current;
+            if (curCallId) {
+              const match = folded.calls.find((c) => c.id === curCallId);
+              if (match && match.status === 'ENDED') {
+                setActiveGroupCall(null);
+                setActiveLiveCallId(null);
+                setGroupCallFlags({ screenShare: false, coScreen: false });
+              } else if (match && match.status === 'ACTIVE') {
+                setActiveGroupCall((prev) =>
+                  prev && prev.id === match.id
+                    ? {
+                        ...prev,
+                        participantUids: Array.from(
+                          new Set([...match.participantUids, ...match.activeParticipantUids]),
+                        ),
+                      }
+                    : prev,
+                );
+              }
+            }
+          }
+          if (
+            folded.standups.length > 0 ||
+            folded.polls.length > 0 ||
+            folded.decisions.length > 0
+          ) {
+            setTeamHubStore((prev) => {
+              let standups = prev.standups;
+              for (const s of folded.standups) standups = upsertById(standups, s, 60);
+              let polls = prev.polls;
+              for (const p of folded.polls) polls = upsertById(polls, p, 40);
+              let decisions = prev.decisions;
+              for (const d of folded.decisions) decisions = upsertById(decisions, d, 50);
+              return { standups, polls, decisions };
+            });
+          }
+          if (folded.meetings.length > 0) {
+            setEnterprise((prev) => {
+              let meetings = prev.meetings;
+              for (const m of folded.meetings) {
+                const existing = meetings.find((x) => x.id === m.id);
+                if (!existing) {
+                  meetings = [m, ...meetings];
+                } else {
+                  const mergedRsvps = { ...existing.rsvps, ...m.rsvps };
+                  meetings = meetings.map((x) =>
+                    x.id === m.id
+                      ? { ...x, ...m, rsvps: mergedRsvps }
+                      : x,
+                  );
+                }
+              }
+              return {
+                ...prev,
+                meetings: [...meetings].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+              };
+            });
+          }
+          if (folded.tasks.length > 0) {
+            setEnterprise((prev) => {
+              let tasks = prev.tasks;
+              for (const t of folded.tasks) {
+                const existing = tasks.find((x) => x.id === t.id);
+                if (!existing) {
+                  tasks = [t, ...tasks];
+                } else if (t.updatedAt >= existing.updatedAt) {
+                  tasks = tasks.map((x) => (x.id === t.id ? { ...x, ...t } : x));
+                }
+              }
+              return {
+                ...prev,
+                tasks: [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+              };
+            });
+          }
+          if (folded.alerts.length > 0) {
+            const isInitial = channelEventsInitDoneRef.current !== liveWorkspaceId;
+            if (isInitial) {
+              for (const a of folded.alerts) seenLiveAlertIdsRef.current.add(a.id);
+              channelEventsInitDoneRef.current = liveWorkspaceId;
+            } else {
+              for (const a of folded.alerts) {
+                if (!seenLiveAlertIdsRef.current.has(a.id)) {
+                  seenLiveAlertIdsRef.current.add(a.id);
+                  if (a.actorUid !== fbUser.uid) {
+                    triggerRemoteTeamAlertToast(a);
+                  }
+                }
+              }
+            }
+            setTeamAlerts((prev) => {
+              let next = prev;
+              for (const a of folded.alerts) {
+                const existing = next.find((x) => x.id === a.id);
+                if (!existing) {
+                  next = upsertById(next, a, 60);
+                } else {
+                  const mergedSeen = Array.from(new Set([...existing.seenByUids, ...a.seenByUids]));
+                  if (mergedSeen.length !== existing.seenByUids.length) {
+                    next = upsertById(next, { ...existing, seenByUids: mergedSeen }, 60);
+                  }
+                }
+              }
+              return [...next].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            });
+          } else if (channelEventsInitDoneRef.current !== liveWorkspaceId) {
+            channelEventsInitDoneRef.current = liveWorkspaceId;
+          }
+        } else if (channelEventsInitDoneRef.current !== liveWorkspaceId) {
+          channelEventsInitDoneRef.current = liveWorkspaceId;
+        }
       },
       () => undefined,
     );
@@ -1199,13 +1371,26 @@ function ChatMeWorkspace() {
             updatedAt: toIso(td.updatedAt),
           };
         });
-        setEnterprise((prev) => ({
-          ...prev,
-          tasks: [
-            ...remoteTasks,
-            ...prev.tasks.filter((t) => t.workspaceId !== liveWorkspaceId),
-          ],
-        }));
+        setEnterprise((prev) => {
+          const otherTasks = prev.tasks.filter((t) => t.workspaceId !== liveWorkspaceId);
+          const byId = new Map<string, WorkspaceTask>();
+          for (const t of prev.tasks.filter((x) => x.workspaceId === liveWorkspaceId)) {
+            byId.set(t.id, t);
+          }
+          for (const rt of remoteTasks) {
+            const existing = byId.get(rt.id);
+            if (!existing || rt.updatedAt >= existing.updatedAt) {
+              byId.set(rt.id, rt);
+            }
+          }
+          const wsTasks = Array.from(byId.values()).sort((a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt),
+          );
+          return {
+            ...prev,
+            tasks: [...wsTasks, ...otherTasks],
+          };
+        });
       },
       () => undefined,
     );
@@ -1303,42 +1488,32 @@ function ChatMeWorkspace() {
             createdAt: toIso(mtd.createdAt),
           };
         });
-        setEnterprise((prev) => ({
-          ...prev,
-          meetings: [
-            ...remoteMeetings,
-            ...prev.meetings.filter((m) => m.workspaceId !== liveWorkspaceId),
-          ],
-        }));
+        setEnterprise((prev) => {
+          const merged = prev.meetings.filter((m) => m.workspaceId !== liveWorkspaceId);
+          const byId = new Map<string, MeetingItem>();
+          for (const m of prev.meetings.filter((x) => x.workspaceId === liveWorkspaceId)) {
+            byId.set(m.id, m);
+          }
+          for (const rm of remoteMeetings) {
+            const existing = byId.get(rm.id);
+            byId.set(
+              rm.id,
+              existing
+                ? { ...existing, ...rm, rsvps: { ...existing.rsvps, ...rm.rsvps } }
+                : rm,
+            );
+          }
+          const wsMeetings = Array.from(byId.values()).sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt),
+          );
+          return {
+            ...prev,
+            meetings: [...wsMeetings, ...merged],
+          };
+        });
       },
       () => undefined,
     );
-
-    teamAlertsInitDoneRef.current = null;
-    seenLiveAlertIdsRef.current.clear();
-
-    const triggerRemoteTeamAlertToast = (alert: TeamActivityAlert) => {
-      if (soundEnabledRef.current) {
-        playMessageSound();
-      }
-      setLiveToastAlert(alert);
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = setTimeout(() => {
-        setLiveToastAlert((cur) => (cur?.id === alert.id ? null : cur));
-      }, 6500);
-      const isHidden =
-        typeof document !== 'undefined' &&
-        (document.visibilityState !== 'visible' || !document.hasFocus());
-      if (isHidden) {
-        void showOutsideNotification({
-          title: `${alert.teamName}: ${alert.title}`,
-          body: alert.body,
-          tag: `chatme-team-alert-${alert.id}`,
-          vibrate: [140, 70, 140],
-          data: { teamId: alert.teamId },
-        });
-      }
-    };
 
     const unsubTeamCalls = onSnapshot(
       query(collection(db, 'workspaces', liveWorkspaceId, 'teamCalls'), limit(30)),
@@ -1369,7 +1544,16 @@ function ChatMeWorkspace() {
           };
         });
         docs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-        setLiveTeamCalls(docs);
+        setLiveTeamCalls((prev) => {
+          let next = prev;
+          for (const d of docs) {
+            const existing = next.find((x) => x.id === d.id);
+            if (!existing || d.updatedAt >= existing.updatedAt) {
+              next = upsertById(next, d, 30);
+            }
+          }
+          return [...next].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        });
         const curCallId = activeLiveCallIdRef.current;
         if (curCallId) {
           const match = docs.find((c) => c.id === curCallId);
@@ -1413,11 +1597,17 @@ function ChatMeWorkspace() {
           };
         });
         docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setTeamHubStore((prev) => ({ ...prev, standups: docs }));
+        setTeamHubStore((prev) => {
+          let standups = prev.standups;
+          for (const s of docs) standups = upsertById(standups, s, 60);
+          return {
+            ...prev,
+            standups: [...standups].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          };
+        });
       },
       () => undefined,
     );
-
     const unsubPolls = onSnapshot(
       query(collection(db, 'workspaces', liveWorkspaceId, 'teamPolls'), limit(40)),
       (snap) => {
@@ -1441,11 +1631,17 @@ function ChatMeWorkspace() {
           };
         });
         docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setTeamHubStore((prev) => ({ ...prev, polls: docs }));
+        setTeamHubStore((prev) => {
+          let polls = prev.polls;
+          for (const p of docs) polls = upsertById(polls, p, 40);
+          return {
+            ...prev,
+            polls: [...polls].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          };
+        });
       },
       () => undefined,
     );
-
     const unsubDecisions = onSnapshot(
       query(collection(db, 'workspaces', liveWorkspaceId, 'teamDecisions'), limit(50)),
       (snap) => {
@@ -1463,7 +1659,14 @@ function ChatMeWorkspace() {
           };
         });
         docs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-        setTeamHubStore((prev) => ({ ...prev, decisions: docs }));
+        setTeamHubStore((prev) => {
+          let decisions = prev.decisions;
+          for (const d of docs) decisions = upsertById(decisions, d, 50);
+          return {
+            ...prev,
+            decisions: [...decisions].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          };
+        });
       },
       () => undefined,
     );
@@ -1503,7 +1706,19 @@ function ChatMeWorkspace() {
             }
           }
         }
-        setTeamAlerts(docs);
+        setTeamAlerts((prev) => {
+          let next = prev;
+          for (const a of docs) {
+            const existing = next.find((x) => x.id === a.id);
+            if (!existing) {
+              next = upsertById(next, a, 60);
+            } else {
+              const mergedSeen = Array.from(new Set([...existing.seenByUids, ...a.seenByUids]));
+              next = upsertById(next, { ...a, seenByUids: mergedSeen }, 60);
+            }
+          }
+          return [...next].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        });
       },
       () => undefined,
     );
@@ -3980,7 +4195,10 @@ function ChatMeWorkspace() {
             : {}),
           ...(expiresAt ? { expiresAt: Timestamp.fromDate(new Date(expiresAt)) } : {}),
           createdAt: serverTimestamp(),
-        }).catch(() => undefined);
+        }).catch((err: unknown) => {
+          const detail = err instanceof Error ? err.message : 'Check your connection or Firestore rules.';
+          setComplianceBanner(`Team chat send error: ${detail}`);
+        });
       }
     },
     [userProfile, enterprise.workspace, enterprise.channels, enterprise.members, isDemoMode, fbUser],
@@ -4163,29 +4381,28 @@ function ChatMeWorkspace() {
         const targetWsId = enterprise.workspace?.id || 'personal';
         const startIso = new Date(Date.now() + 3600_000).toISOString();
         const endIso = new Date(Date.now() + 7200_000).toISOString();
+        const newMeeting: MeetingItem = {
+          id: meetId,
+          workspaceId: targetWsId,
+          channelId,
+          title: parsed.title,
+          agenda: 'Scheduled directly from channel chat.',
+          startIso,
+          endIso,
+          organizerUid: userProfile.uid,
+          organizerName: userProfile.displayName,
+          rsvps: { [userProfile.uid]: 'going' },
+          notes: '',
+          actionItems: [],
+          postedSummaryToChannel: false,
+          createdAt: nowIso,
+        };
         setEnterprise((prev) => ({
           ...prev,
-          meetings: [
-            {
-              id: meetId,
-              workspaceId: targetWsId,
-              channelId,
-              title: parsed.title,
-              agenda: 'Scheduled directly from channel chat.',
-              startIso,
-              endIso,
-              organizerUid: userProfile.uid,
-              organizerName: userProfile.displayName,
-              rsvps: { [userProfile.uid]: 'going' },
-              notes: '',
-              actionItems: [],
-              postedSummaryToChannel: false,
-              createdAt: nowIso,
-            },
-            ...prev.meetings,
-          ],
+          meetings: [newMeeting, ...prev.meetings],
         }));
         if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
+          publishTeamLiveEvent({ kind: 'meeting', meeting: newMeeting });
           void setDoc(doc(db, 'workspaces', targetWsId, 'meetings', meetId), {
             id: meetId,
             workspaceId: targetWsId,
@@ -4203,6 +4420,8 @@ function ChatMeWorkspace() {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           }).catch(() => undefined);
+        } else {
+          broadcastTeamDemo({ type: 'meeting_add', wsId: targetWsId, meeting: newMeeting });
         }
         postChannelMessage(
           channelId,
@@ -4828,6 +5047,10 @@ function ChatMeWorkspace() {
         | { type: 'poll_vote'; wsId: string; poll: TeamPoll }
         | { type: 'decision_add'; wsId: string; decision: TeamDecision }
         | { type: 'alert_add'; wsId: string; alert: TeamActivityAlert }
+        | { type: 'meeting_add'; wsId: string; meeting: MeetingItem }
+        | { type: 'meeting_rsvp'; wsId: string; meetingId: string; uid: string; status: RsvpStatus }
+        | { type: 'task_add'; wsId: string; task: WorkspaceTask }
+        | { type: 'task_status'; wsId: string; taskId: string; status: TaskStatus; updatedAt: string }
         | undefined;
       if (!msg || !msg.wsId || msg.wsId !== activeWsIdForHubRef.current) return;
       if (msg.type === 'call_upsert') {
@@ -4851,6 +5074,38 @@ function ChatMeWorkspace() {
         setTeamHubStore((prev) => ({
           ...prev,
           decisions: upsertById(prev.decisions, msg.decision, 50),
+        }));
+      } else if (msg.type === 'meeting_add') {
+        setEnterprise((prev) => ({
+          ...prev,
+          meetings: [
+            msg.meeting,
+            ...prev.meetings.filter((m) => m.id !== msg.meeting.id),
+          ].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        }));
+      } else if (msg.type === 'meeting_rsvp') {
+        setEnterprise((prev) => ({
+          ...prev,
+          meetings: prev.meetings.map((m) =>
+            m.id === msg.meetingId
+              ? { ...m, rsvps: { ...m.rsvps, [msg.uid]: msg.status } }
+              : m,
+          ),
+        }));
+      } else if (msg.type === 'task_add') {
+        setEnterprise((prev) => ({
+          ...prev,
+          tasks: [
+            msg.task,
+            ...prev.tasks.filter((t) => t.id !== msg.task.id),
+          ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        }));
+      } else if (msg.type === 'task_status') {
+        setEnterprise((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === msg.taskId ? { ...t, status: msg.status, updatedAt: msg.updatedAt } : t,
+          ),
         }));
       } else if (msg.type === 'alert_add') {
         setTeamAlerts((prev) => upsertById(prev, msg.alert, 60));
@@ -4934,29 +5189,17 @@ function ChatMeWorkspace() {
   };
 
   const handleStartGroupCall = (channelId: string, callType: 'AUDIO' | 'VIDEO') => {
-    unlockAudio();
     const ch = enterprise.channels.find((c) => c.id === channelId);
-    const participants = Array.from(
-      new Set([
-        userProfile.uid,
-        ...enterprise.members
-          .filter((m) => isMemberAccessActive(m))
-          .slice(0, 4)
-          .map((m) => m.uid),
-      ]),
-    );
-    setActiveGroupCall({
-      id: makeClientId('gcall'),
-      scopeType: 'channel',
-      scopeId: channelId,
-      title: ch ? `#${ch.name} Group Call` : 'Team Group Call',
-      callType,
-      initiatorUid: userProfile.uid,
-      participantUids: participants,
-      status: 'ACTIVE',
-      startedAt: new Date().toISOString(),
-      durationSec: 0,
-    });
+    const linkedTeam =
+      (ch?.teamId && enterprise.workspace?.teams.find((t) => t.id === ch.teamId)) ||
+      enterprise.workspace?.teams[0] || {
+        id: ch?.id || channelId,
+        departmentId: '',
+        name: ch ? `#${ch.name}` : 'Team',
+        memberUids: enterprise.members.filter((m) => isMemberAccessActive(m)).map((m) => m.uid),
+        createdAt: new Date().toISOString(),
+      };
+    handleStartTeamCall(linkedTeam, callType === 'VIDEO' ? 'VIDEO' : 'VOICE');
   };
 
   const persistTeamHubStore = (
@@ -4990,6 +5233,48 @@ function ChatMeWorkspace() {
     } catch {
       // Ignore BroadcastChannel errors
     }
+  };
+
+  const pickLiveSyncChannelId = (wsId: string, teamId?: string): string | null => {
+    const wsChannels = enterprise.channels.filter((c) => c.workspaceId === wsId);
+    if (wsChannels.length === 0) return null;
+    if (teamId) {
+      const teamStandard = wsChannels.find(
+        (c) => c.teamId === teamId && c.kind !== 'announcement',
+      );
+      if (teamStandard) return teamStandard.id;
+    }
+    const anyStandard = wsChannels.find((c) => c.kind !== 'announcement');
+    if (anyStandard) return anyStandard.id;
+    return wsChannels[0].id;
+  };
+
+  const publishTeamLiveEvent = (payload: TeamLiveEventPayload, teamId?: string) => {
+    const wsId = enterprise.workspace?.id;
+    if (!wsId || isDemoMode || !fbUser || !fbUser.emailVerified || wsId === 'personal') return;
+    const chId = pickLiveSyncChannelId(wsId, teamId);
+    if (!chId) {
+      setComplianceBanner(
+        'Create at least one regular channel in this workspace so live team notifications can sync to all members.',
+      );
+      return;
+    }
+    const encoded = encodeTeamLiveEvent(payload);
+    if (!encoded) return;
+    const eventMsgId = makeClientId('liveev');
+    void setDoc(doc(db, 'workspaces', wsId, 'channelMessages', eventMsgId), {
+      id: eventMsgId,
+      channelId: chId,
+      workspaceId: wsId,
+      senderUid: fbUser.uid,
+      senderName: userProfile.displayName.slice(0, 80),
+      body: encoded,
+      seenByUids: [fbUser.uid],
+      createdAt: serverTimestamp(),
+    }).catch((err: unknown) => {
+      const detail = err instanceof Error ? err.message : 'Check your connection or Firestore rules.';
+      setComplianceBanner(`Live team sync error: ${detail}`);
+    });
   };
 
   const emitTeamAlert = (input: {
@@ -5038,6 +5323,7 @@ function ChatMeWorkspace() {
       return nextAlerts;
     });
     if (!isDemoMode && fbUser && fbUser.emailVerified && ws.id !== 'personal') {
+      publishTeamLiveEvent({ kind: 'alert', alert }, input.teamId);
       const docData: Record<string, unknown> = {
         id: alert.id,
         workspaceId: alert.workspaceId,
@@ -5062,6 +5348,7 @@ function ChatMeWorkspace() {
 
   const handleMarkAlertRead = (alertId: string) => {
     const wsId = enterprise.workspace?.id;
+    const targetAlert = teamAlerts.find((a) => a.id === alertId);
     setTeamAlerts((prev) =>
       prev.map((a) =>
         a.id === alertId && !a.seenByUids.includes(userProfile.uid)
@@ -5070,6 +5357,10 @@ function ChatMeWorkspace() {
       ),
     );
     if (!isDemoMode && fbUser && fbUser.emailVerified && wsId && wsId !== 'personal') {
+      publishTeamLiveEvent(
+        { kind: 'alert_seen', alertIds: [alertId], uid: userProfile.uid },
+        targetAlert?.teamId,
+      );
       void updateDoc(doc(db, 'workspaces', wsId, 'teamAlerts', alertId), {
         seenByUids: arrayUnion(userProfile.uid),
       }).catch(() => undefined);
@@ -5088,6 +5379,11 @@ function ChatMeWorkspace() {
       ),
     );
     if (!isDemoMode && fbUser && fbUser.emailVerified && wsId && wsId !== 'personal') {
+      publishTeamLiveEvent({
+        kind: 'alert_seen',
+        alertIds: unread.slice(0, 30).map((a) => a.id),
+        uid: userProfile.uid,
+      });
       for (const a of unread.slice(0, 30)) {
         void updateDoc(doc(db, 'workspaces', wsId, 'teamAlerts', a.id), {
           seenByUids: arrayUnion(userProfile.uid),
@@ -5149,6 +5445,17 @@ function ChatMeWorkspace() {
       };
       setLiveTeamCalls((prev) => upsertById(prev, callDoc, 30));
       if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+        publishTeamLiveEvent(
+          {
+            kind: 'call',
+            call: {
+              ...callDoc,
+              participantUids: callDoc.participantUids.slice(0, 30),
+              activeParticipantUids: callDoc.activeParticipantUids.slice(0, 30),
+            },
+          },
+          team.id,
+        );
         void setDoc(doc(db, 'workspaces', wsId, 'teamCalls', callId), {
           ...callDoc,
           updatedAt: serverTimestamp(),
@@ -5170,11 +5477,12 @@ function ChatMeWorkspace() {
   const handleJoinLiveTeamCall = (call: LiveTeamCallDoc) => {
     unlockAudio();
     const wsId = enterprise.workspace?.id || call.workspaceId;
+    const nowIso = new Date().toISOString();
     const mergedActive = Array.from(new Set([...call.activeParticipantUids, userProfile.uid]));
     const updatedCall: LiveTeamCallDoc = {
       ...call,
       activeParticipantUids: mergedActive,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     setLiveTeamCalls((prev) => upsertById(prev, updatedCall, 30));
     setDismissedLiveCallIds((prev) => prev.filter((id) => id !== call.id));
@@ -5196,6 +5504,10 @@ function ChatMeWorkspace() {
       durationSec: 0,
     });
     if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+      publishTeamLiveEvent(
+        { kind: 'call_join', callId: call.id, uid: userProfile.uid, updatedAt: nowIso },
+        call.teamId,
+      );
       void updateDoc(doc(db, 'workspaces', wsId, 'teamCalls', call.id), {
         activeParticipantUids: arrayUnion(userProfile.uid),
         updatedAt: serverTimestamp(),
@@ -5214,13 +5526,18 @@ function ChatMeWorkspace() {
     const wsId = enterprise.workspace?.id;
     const existing = liveTeamCalls.find((c) => c.id === activeLiveCallId);
     if (!existing || !wsId) return;
+    const nowIso = new Date().toISOString();
     const updated: LiveTeamCallDoc = {
       ...existing,
       ...patch,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     setLiveTeamCalls((prev) => upsertById(prev, updated, 30));
     if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+      publishTeamLiveEvent(
+        { kind: 'coscreen', callId: existing.id, ...patch, updatedAt: nowIso },
+        existing.teamId,
+      );
       void updateDoc(doc(db, 'workspaces', wsId, 'teamCalls', existing.id), {
         ...patch,
         updatedAt: serverTimestamp(),
@@ -5365,6 +5682,16 @@ function ChatMeWorkspace() {
       };
       setLiveTeamCalls((prev) => upsertById(prev, updated, 30));
       if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+        publishTeamLiveEvent(
+          {
+            kind: 'call_end',
+            callId: liveCall.id,
+            endForAll: shouldEnd,
+            uid: userProfile.uid,
+            updatedAt: endedIso,
+          },
+          liveCall.teamId,
+        );
         void updateDoc(doc(db, 'workspaces', wsId, 'teamCalls', liveCall.id), {
           activeParticipantUids: shouldEnd ? [] : arrayRemove(userProfile.uid),
           ...(shouldEnd ? { status: 'ENDED', endedAt: serverTimestamp() } : {}),
@@ -5397,10 +5724,24 @@ function ChatMeWorkspace() {
       existing?.workspaceId &&
       existing.workspaceId !== 'personal'
     ) {
+      publishTeamLiveEvent({
+        kind: 'task_status',
+        taskId,
+        status,
+        updatedAt: nowIso,
+      });
       void updateDoc(doc(db, 'workspaces', existing.workspaceId, 'tasks', taskId), {
         status,
         updatedAt: serverTimestamp(),
       }).catch(() => undefined);
+    } else if (existing?.workspaceId) {
+      broadcastTeamDemo({
+        type: 'task_status',
+        wsId: existing.workspaceId,
+        taskId,
+        status,
+        updatedAt: nowIso,
+      });
     }
     if (existing?.channelId) {
       const label = status === 'todo' ? 'To Do' : status === 'in_progress' ? 'In Progress' : 'Done';
@@ -5494,10 +5835,24 @@ function ChatMeWorkspace() {
         targetMeeting?.workspaceId &&
         targetMeeting.workspaceId !== 'personal'
       ) {
+        publishTeamLiveEvent({
+          kind: 'meeting_rsvp',
+          meetingId: btn.targetId,
+          uid: fbUser.uid,
+          status: 'going',
+        });
         void updateDoc(doc(db, 'workspaces', targetMeeting.workspaceId, 'meetings', btn.targetId), {
           rsvps: { ...targetMeeting.rsvps, [fbUser.uid]: 'going' },
           updatedAt: serverTimestamp(),
         }).catch(() => undefined);
+      } else if (targetMeeting?.workspaceId) {
+        broadcastTeamDemo({
+          type: 'meeting_rsvp',
+          wsId: targetMeeting.workspaceId,
+          meetingId: btn.targetId,
+          uid: userProfile.uid,
+          status: 'going',
+        });
       }
       if (activeChannelId) {
         postChannelMessage(activeChannelId, `${userProfile.displayName} RSVP'd Going.`, {
@@ -6884,31 +7239,33 @@ function ChatMeWorkspace() {
             const nowIso = new Date().toISOString();
             const meetId = makeClientId('meet');
             const targetWsId = enterprise.workspace?.id || 'personal';
+            const resolvedChannelId =
+              input.channelId ||
+              (targetWsId !== 'personal' ? pickLiveSyncChannelId(targetWsId) : null) ||
+              'general';
+            const newMeeting: MeetingItem = {
+              id: meetId,
+              workspaceId: targetWsId,
+              channelId: resolvedChannelId,
+              title: input.title,
+              agenda: input.agenda,
+              startIso: input.startIso,
+              endIso: input.endIso,
+              organizerUid: userProfile.uid,
+              organizerName: userProfile.displayName,
+              rsvps: { [userProfile.uid]: 'going' },
+              notes: '',
+              actionItems: [],
+              postedSummaryToChannel: false,
+              createdAt: nowIso,
+            };
             setEnterprise((prev) => ({
               ...prev,
-              meetings: [
-                {
-                  id: meetId,
-                  workspaceId: prev.workspace?.id || 'personal',
-                  channelId: input.channelId,
-                  title: input.title,
-                  agenda: input.agenda,
-                  startIso: input.startIso,
-                  endIso: input.endIso,
-                  organizerUid: userProfile.uid,
-                  organizerName: userProfile.displayName,
-                  rsvps: { [userProfile.uid]: 'going' },
-                  notes: '',
-                  actionItems: [],
-                  postedSummaryToChannel: false,
-                  createdAt: nowIso,
-                },
-                ...prev.meetings,
-              ],
+              meetings: [newMeeting, ...prev.meetings],
             }));
-            if (input.channelId) {
+            if (resolvedChannelId && enterprise.channels.some((c) => c.id === resolvedChannelId)) {
               postChannelMessage(
-                input.channelId,
+                resolvedChannelId,
                 `Meeting scheduled: "${input.title}" at ${new Date(input.startIso).toLocaleString()}. Agenda: ${input.agenda}`,
                 {
                   isBot: true,
@@ -6918,13 +7275,25 @@ function ChatMeWorkspace() {
                 },
               );
             }
+            const firstTeamId =
+              enterprise.channels.find((c) => c.id === resolvedChannelId)?.teamId ||
+              enterprise.workspace?.teams[0]?.id;
+            if (firstTeamId) {
+              emitTeamAlert({
+                teamId: firstTeamId,
+                kind: 'meeting',
+                title: 'Meeting Scheduled',
+                body: `${userProfile.displayName} scheduled "${input.title}" (${new Date(input.startIso).toLocaleString()}).`,
+                actionRefId: meetId,
+              });
+            }
             appendAuditLog('meeting.scheduled', input.title, `Meeting scheduled`);
-
-            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal' && input.channelId) {
+            if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
+              publishTeamLiveEvent({ kind: 'meeting', meeting: newMeeting }, firstTeamId);
               void setDoc(doc(db, 'workspaces', targetWsId, 'meetings', meetId), {
                 id: meetId,
                 workspaceId: targetWsId,
-                channelId: input.channelId,
+                channelId: resolvedChannelId,
                 title: input.title.slice(0, 160),
                 agenda: input.agenda.slice(0, 1000),
                 startIso: input.startIso,
@@ -6938,6 +7307,8 @@ function ChatMeWorkspace() {
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               }).catch(() => undefined);
+            } else {
+              broadcastTeamDemo({ type: 'meeting_add', wsId: targetWsId, meeting: newMeeting });
             }
           }}
           onRsvpMeeting={(meetingId, status: RsvpStatus) => {
@@ -6955,10 +7326,24 @@ function ChatMeWorkspace() {
               targetMeeting?.workspaceId &&
               targetMeeting.workspaceId !== 'personal'
             ) {
+              publishTeamLiveEvent({
+                kind: 'meeting_rsvp',
+                meetingId,
+                uid: fbUser.uid,
+                status,
+              });
               void updateDoc(doc(db, 'workspaces', targetMeeting.workspaceId, 'meetings', meetingId), {
                 rsvps: { ...targetMeeting.rsvps, [fbUser.uid]: status },
                 updatedAt: serverTimestamp(),
               }).catch(() => undefined);
+            } else if (targetMeeting?.workspaceId) {
+              broadcastTeamDemo({
+                type: 'meeting_rsvp',
+                wsId: targetMeeting.workspaceId,
+                meetingId,
+                uid: userProfile.uid,
+                status,
+              });
             }
           }}
           onPostMeetingNotesToChannel={(meetingId, notes, actionItems) => {
@@ -7925,11 +8310,17 @@ function ChatMeWorkspace() {
             tasks: [newTask, ...prev.tasks],
           }));
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent(
+              { kind: 'task', task: newTask },
+              selectedTeamIdForHub || undefined,
+            );
             void setDoc(doc(db, 'workspaces', wsId, 'tasks', taskId), {
               ...newTask,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             }).catch(() => undefined);
+          } else {
+            broadcastTeamDemo({ type: 'task_add', wsId, task: newTask });
           }
           if (selectedTeamIdForHub) {
             emitTeamAlert({
@@ -7956,11 +8347,15 @@ function ChatMeWorkspace() {
         onScheduleMeeting={({ title, agenda, startIso, endIso, channelId }) => {
           const wsId = enterprise.workspace?.id;
           if (!wsId) return;
+          const resolvedChannelId =
+            channelId ||
+            pickLiveSyncChannelId(wsId, selectedTeamIdForHub || undefined) ||
+            'general';
           const meetingId = makeClientId('meet');
           const newMeeting: MeetingItem = {
             id: meetingId,
             workspaceId: wsId,
-            channelId,
+            channelId: resolvedChannelId,
             title,
             agenda,
             startIso,
@@ -7978,11 +8373,17 @@ function ChatMeWorkspace() {
             meetings: [newMeeting, ...prev.meetings],
           }));
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent(
+              { kind: 'meeting', meeting: newMeeting },
+              selectedTeamIdForHub || undefined,
+            );
             void setDoc(doc(db, 'workspaces', wsId, 'meetings', meetingId), {
               ...newMeeting,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             }).catch(() => undefined);
+          } else {
+            broadcastTeamDemo({ type: 'meeting_add', wsId, meeting: newMeeting });
           }
           if (selectedTeamIdForHub) {
             emitTeamAlert({
@@ -7996,6 +8397,7 @@ function ChatMeWorkspace() {
           appendAuditLog('meeting.scheduled', title, new Date(startIso).toLocaleString());
         }}
         onRsvpMeeting={(meetingId, status) => {
+          const targetMeeting = enterprise.meetings.find((m) => m.id === meetingId);
           setEnterprise((prev) => ({
             ...prev,
             meetings: prev.meetings.map((m) =>
@@ -8004,6 +8406,35 @@ function ChatMeWorkspace() {
                 : m,
             ),
           }));
+          if (
+            !isDemoMode &&
+            fbUser &&
+            fbUser.emailVerified &&
+            targetMeeting?.workspaceId &&
+            targetMeeting.workspaceId !== 'personal'
+          ) {
+            publishTeamLiveEvent(
+              {
+                kind: 'meeting_rsvp',
+                meetingId,
+                uid: fbUser.uid,
+                status,
+              },
+              selectedTeamIdForHub || undefined,
+            );
+            void updateDoc(doc(db, 'workspaces', targetMeeting.workspaceId, 'meetings', meetingId), {
+              rsvps: { ...targetMeeting.rsvps, [fbUser.uid]: status },
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          } else if (targetMeeting?.workspaceId) {
+            broadcastTeamDemo({
+              type: 'meeting_rsvp',
+              wsId: targetMeeting.workspaceId,
+              meetingId,
+              uid: userProfile.uid,
+              status,
+            });
+          }
         }}
         onPostToTeamChat={(channelId, body) => {
           postChannelMessage(channelId, body);
@@ -8029,6 +8460,7 @@ function ChatMeWorkspace() {
             standups: upsertById(teamHubStore.standups, entry, 60),
           });
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent({ kind: 'standup', entry }, teamId);
             void setDoc(doc(db, 'workspaces', wsId, 'teamStandups', entryId), {
               ...entry,
               createdAt: serverTimestamp(),
@@ -8075,6 +8507,7 @@ function ChatMeWorkspace() {
             polls: upsertById(teamHubStore.polls, poll, 40),
           });
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent({ kind: 'poll', poll }, teamId);
             void setDoc(doc(db, 'workspaces', wsId, 'teamPolls', pollId), {
               ...poll,
               createdAt: serverTimestamp(),
@@ -8101,6 +8534,10 @@ function ChatMeWorkspace() {
             polls: teamHubStore.polls.map((p) => (p.id === pollId ? updatedPoll : p)),
           });
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent(
+              { kind: 'poll_vote', pollId, optionId, voterUid: userProfile.uid },
+              target.teamId,
+            );
             void updateDoc(doc(db, 'workspaces', wsId, 'teamPolls', pollId), {
               options: updatedPoll.options,
               updatedAt: serverTimestamp(),
@@ -8128,6 +8565,7 @@ function ChatMeWorkspace() {
             decisions: upsertById(teamHubStore.decisions, decision, 50),
           });
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            publishTeamLiveEvent({ kind: 'decision', decision }, teamId);
             void setDoc(doc(db, 'workspaces', wsId, 'teamDecisions', decisionId), {
               ...decision,
               createdAt: serverTimestamp(),
@@ -8157,6 +8595,19 @@ function ChatMeWorkspace() {
         remotePinsJson={activeLiveCallDoc?.pinsJson}
         isInitiator={Boolean(activeLiveCallDoc && activeLiveCallDoc.initiatorUid === userProfile.uid)}
         onSyncCoScreen={handleSyncCoScreen}
+        onToggleScreenShare={(sharing) => {
+          if (!activeLiveCallDoc) return;
+          emitTeamAlert({
+            teamId: activeLiveCallDoc.teamId,
+            teamName: activeLiveCallDoc.teamName,
+            kind: 'screen',
+            title: sharing ? 'Screen Share Started' : 'Screen Share Stopped',
+            body: sharing
+              ? `${userProfile.displayName} started screen preview on ${activeLiveCallDoc.title}.`
+              : `${userProfile.displayName} stopped screen preview on ${activeLiveCallDoc.title}.`,
+            actionRefId: activeLiveCallDoc.id,
+          });
+        }}
         onEndCall={handleEndGroupCall}
         onEndCallForAll={handleEndGroupCallForAll}
       />

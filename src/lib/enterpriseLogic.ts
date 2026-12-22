@@ -1097,3 +1097,355 @@ export function upsertById<T extends { id: string }>(list: T[], item: T, maxItem
   next[existingIdx] = item;
   return next;
 }
+
+export const TEAM_LIVE_EVENT_PREFIX = '[[CHATME_TEAM_LIVE]]';
+const TEAM_LIVE_EVENT_MAX_LEN = 3900;
+
+export type TeamLiveEventPayload =
+  | { kind: 'call'; call: LiveTeamCallDoc }
+  | { kind: 'call_join'; callId: string; uid: string; updatedAt: string }
+  | { kind: 'call_end'; callId: string; endForAll: boolean; uid: string; updatedAt: string }
+  | {
+      kind: 'coscreen';
+      callId: string;
+      coControlGranted?: boolean;
+      strokesJson?: string;
+      pinsJson?: string;
+      updatedAt: string;
+    }
+  | { kind: 'standup'; entry: TeamStandupEntry }
+  | { kind: 'poll'; poll: TeamPoll }
+  | { kind: 'poll_vote'; pollId: string; optionId: string; voterUid: string }
+  | { kind: 'decision'; decision: TeamDecision }
+  | { kind: 'alert'; alert: TeamActivityAlert }
+  | { kind: 'alert_seen'; alertIds: string[]; uid: string }
+  | { kind: 'meeting'; meeting: MeetingItem }
+  | { kind: 'meeting_rsvp'; meetingId: string; uid: string; status: RsvpStatus }
+  | { kind: 'task'; task: WorkspaceTask }
+  | { kind: 'task_status'; taskId: string; status: TaskStatus; updatedAt: string };
+
+export function isTeamLiveEventMessage(body: string): boolean {
+  return typeof body === 'string' && body.startsWith(TEAM_LIVE_EVENT_PREFIX);
+}
+
+export function encodeTeamLiveEvent(payload: TeamLiveEventPayload): string | null {
+  try {
+    const encoded = `${TEAM_LIVE_EVENT_PREFIX}${JSON.stringify(payload)}`;
+    if (encoded.length > TEAM_LIVE_EVENT_MAX_LEN) {
+      // Drop bulky strokes/pins or long meeting notes if payload exceeds Firestore channelMessage body cap
+      if (payload.kind === 'coscreen' && payload.strokesJson) {
+        try {
+          const parsedStrokes = JSON.parse(payload.strokesJson) as unknown[];
+          if (Array.isArray(parsedStrokes) && parsedStrokes.length > 0) {
+            let keep = Math.min(parsedStrokes.length, 20);
+            while (keep > 0) {
+              const candidate = `${TEAM_LIVE_EVENT_PREFIX}${JSON.stringify({
+                ...payload,
+                strokesJson: JSON.stringify(parsedStrokes.slice(-keep)),
+              })}`;
+              if (candidate.length <= TEAM_LIVE_EVENT_MAX_LEN) return candidate;
+              keep = keep > 4 ? Math.floor(keep / 2) : keep - 1;
+            }
+          }
+        } catch {
+          // Fall through to dropping strokesJson
+        }
+        const trimmed = `${TEAM_LIVE_EVENT_PREFIX}${JSON.stringify({
+          ...payload,
+          strokesJson: undefined,
+        })}`;
+        return trimmed.length <= TEAM_LIVE_EVENT_MAX_LEN ? trimmed : null;
+      }
+      if (payload.kind === 'meeting') {
+        const trimmed = `${TEAM_LIVE_EVENT_PREFIX}${JSON.stringify({
+          kind: 'meeting',
+          meeting: {
+            ...payload.meeting,
+            agenda: payload.meeting.agenda.slice(0, 400),
+            notes: '',
+            actionItems: payload.meeting.actionItems.slice(0, 10),
+          },
+        })}`;
+        return trimmed.length <= TEAM_LIVE_EVENT_MAX_LEN ? trimmed : null;
+      }
+      return null;
+    }
+    return encoded;
+  } catch {
+    return null;
+  }
+}
+
+export function parseTeamLiveEvent(body: string): TeamLiveEventPayload | null {
+  if (!isTeamLiveEventMessage(body)) return null;
+  try {
+    const parsed = JSON.parse(body.slice(TEAM_LIVE_EVENT_PREFIX.length)) as TeamLiveEventPayload;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.kind !== 'string') {
+      return null;
+    }
+    switch (parsed.kind) {
+      case 'call':
+        return parsed.call && typeof parsed.call.id === 'string' ? parsed : null;
+      case 'call_join':
+      case 'call_end':
+        return typeof parsed.callId === 'string' && typeof parsed.uid === 'string' ? parsed : null;
+      case 'coscreen':
+        return typeof parsed.callId === 'string' ? parsed : null;
+      case 'standup':
+        return parsed.entry && typeof parsed.entry.id === 'string' ? parsed : null;
+      case 'poll':
+        return parsed.poll && typeof parsed.poll.id === 'string' ? parsed : null;
+      case 'poll_vote':
+        return typeof parsed.pollId === 'string' &&
+          typeof parsed.optionId === 'string' &&
+          typeof parsed.voterUid === 'string'
+          ? parsed
+          : null;
+      case 'decision':
+        return parsed.decision && typeof parsed.decision.id === 'string' ? parsed : null;
+      case 'alert':
+        return parsed.alert && typeof parsed.alert.id === 'string' ? parsed : null;
+      case 'alert_seen':
+        return Array.isArray(parsed.alertIds) && typeof parsed.uid === 'string' ? parsed : null;
+      case 'meeting':
+        return parsed.meeting &&
+          typeof parsed.meeting.id === 'string' &&
+          typeof parsed.meeting.title === 'string'
+          ? parsed
+          : null;
+      case 'meeting_rsvp':
+        return typeof parsed.meetingId === 'string' &&
+          typeof parsed.uid === 'string' &&
+          (parsed.status === 'going' || parsed.status === 'maybe' || parsed.status === 'declined')
+          ? parsed
+          : null;
+      case 'task':
+        return parsed.task &&
+          typeof parsed.task.id === 'string' &&
+          typeof parsed.task.title === 'string'
+          ? parsed
+          : null;
+      case 'task_status':
+        return typeof parsed.taskId === 'string' &&
+          (parsed.status === 'todo' || parsed.status === 'in_progress' || parsed.status === 'done')
+          ? parsed
+          : null;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function foldTeamLiveEvents(
+  events: Array<{ payload: TeamLiveEventPayload; createdAt: string }>,
+): {
+  calls: LiveTeamCallDoc[];
+  standups: TeamStandupEntry[];
+  polls: TeamPoll[];
+  decisions: TeamDecision[];
+  alerts: TeamActivityAlert[];
+  meetings: MeetingItem[];
+  tasks: WorkspaceTask[];
+} {
+  const ordered = [...events].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  let calls: LiveTeamCallDoc[] = [];
+  let standups: TeamStandupEntry[] = [];
+  let polls: TeamPoll[] = [];
+  let decisions: TeamDecision[] = [];
+  let alerts: TeamActivityAlert[] = [];
+  let meetings: MeetingItem[] = [];
+  let tasks: WorkspaceTask[] = [];
+
+  for (const item of ordered) {
+    const ev = item.payload;
+    switch (ev.kind) {
+      case 'call': {
+        calls = upsertById(
+          calls,
+          { ...ev.call, startedAt: ev.call.startedAt || item.createdAt, updatedAt: ev.call.updatedAt || item.createdAt },
+          30,
+        );
+        break;
+      }
+      case 'call_join': {
+        calls = calls.map((c) =>
+          c.id === ev.callId
+            ? {
+                ...c,
+                activeParticipantUids: Array.from(new Set([...c.activeParticipantUids, ev.uid])),
+                updatedAt: ev.updatedAt || item.createdAt,
+              }
+            : c,
+        );
+        break;
+      }
+      case 'call_end': {
+        calls = calls.map((c) => {
+          if (c.id !== ev.callId) return c;
+          const remaining = c.activeParticipantUids.filter((u) => u !== ev.uid);
+          const shouldEnd = ev.endForAll || c.initiatorUid === ev.uid || remaining.length === 0;
+          return {
+            ...c,
+            activeParticipantUids: shouldEnd ? [] : remaining,
+            status: shouldEnd ? 'ENDED' : 'ACTIVE',
+            updatedAt: ev.updatedAt || item.createdAt,
+            ...(shouldEnd ? { endedAt: ev.updatedAt || item.createdAt } : {}),
+          };
+        });
+        break;
+      }
+      case 'coscreen': {
+        calls = calls.map((c) =>
+          c.id === ev.callId
+            ? {
+                ...c,
+                ...(ev.coControlGranted !== undefined ? { coControlGranted: ev.coControlGranted } : {}),
+                ...(ev.strokesJson !== undefined ? { strokesJson: ev.strokesJson } : {}),
+                ...(ev.pinsJson !== undefined ? { pinsJson: ev.pinsJson } : {}),
+                updatedAt: ev.updatedAt || item.createdAt,
+              }
+            : c,
+        );
+        break;
+      }
+      case 'standup': {
+        standups = upsertById(
+          standups,
+          { ...ev.entry, createdAt: ev.entry.createdAt || item.createdAt },
+          60,
+        );
+        break;
+      }
+      case 'poll': {
+        polls = upsertById(
+          polls,
+          { ...ev.poll, createdAt: ev.poll.createdAt || item.createdAt },
+          40,
+        );
+        break;
+      }
+      case 'poll_vote': {
+        polls = polls.map((p) =>
+          p.id === ev.pollId ? toggleTeamPollVote(p, ev.optionId, ev.voterUid) : p,
+        );
+        break;
+      }
+      case 'decision': {
+        decisions = upsertById(
+          decisions,
+          { ...ev.decision, createdAt: ev.decision.createdAt || item.createdAt },
+          50,
+        );
+        break;
+      }
+      case 'alert': {
+        alerts = upsertById(
+          alerts,
+          { ...ev.alert, createdAt: ev.alert.createdAt || item.createdAt },
+          60,
+        );
+        break;
+      }
+      case 'alert_seen': {
+        const seenSet = new Set(ev.alertIds);
+        alerts = alerts.map((a) =>
+          seenSet.has(a.id) && !a.seenByUids.includes(ev.uid)
+            ? { ...a, seenByUids: [...a.seenByUids, ev.uid] }
+            : a,
+        );
+        break;
+      }
+      case 'meeting': {
+        meetings = upsertById(
+          meetings,
+          {
+            ...ev.meeting,
+            rsvps: ev.meeting.rsvps || {},
+            actionItems: Array.isArray(ev.meeting.actionItems) ? ev.meeting.actionItems : [],
+            createdAt: ev.meeting.createdAt || item.createdAt,
+          },
+          100,
+        );
+        break;
+      }
+      case 'meeting_rsvp': {
+        meetings = meetings.map((m) =>
+          m.id === ev.meetingId
+            ? { ...m, rsvps: { ...m.rsvps, [ev.uid]: ev.status } }
+            : m,
+        );
+        break;
+      }
+      case 'task': {
+        tasks = upsertById(
+          tasks,
+          {
+            ...ev.task,
+            createdAt: ev.task.createdAt || item.createdAt,
+            updatedAt: ev.task.updatedAt || item.createdAt,
+          },
+          100,
+        );
+        break;
+      }
+      case 'task_status': {
+        tasks = tasks.map((t) =>
+          t.id === ev.taskId
+            ? { ...t, status: ev.status, updatedAt: ev.updatedAt || item.createdAt }
+            : t,
+        );
+        break;
+      }
+    }
+  }
+
+  calls.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  standups.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  polls.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  decisions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  alerts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  meetings.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+  return { calls, standups, polls, decisions, alerts, meetings, tasks };
+}
+
+export function doesMeetingBelongToTeam(
+  meeting: MeetingItem,
+  team: WorkspaceTeam,
+  channels: WorkspaceChannel[],
+  teamMemberUids: string[],
+): boolean {
+  const teamChannelIds = new Set(
+    channels.filter((c) => c.teamId === team.id).map((c) => c.id),
+  );
+  const linkedChannelId = channels.find((c) => c.teamId === team.id)?.id || channels[0]?.id;
+  const fallbackChannelId = linkedChannelId || `ch_${team.id}`;
+
+  if (
+    meeting.channelId === fallbackChannelId ||
+    meeting.channelId === `ch_${team.id}` ||
+    teamChannelIds.has(meeting.channelId) ||
+    (linkedChannelId && meeting.channelId === linkedChannelId) ||
+    meeting.title.toLowerCase().includes(team.name.toLowerCase())
+  ) {
+    return true;
+  }
+
+  const channelObj = channels.find((c) => c.id === meeting.channelId);
+  if (channelObj?.teamId && channelObj.teamId !== team.id) {
+    return false;
+  }
+  if (meeting.channelId.startsWith('ch_') && meeting.channelId !== `ch_${team.id}`) {
+    return false;
+  }
+
+  return (
+    meeting.channelId === 'general' ||
+    meeting.channelId === '' ||
+    teamMemberUids.includes(meeting.organizerUid)
+  );
+}
+
