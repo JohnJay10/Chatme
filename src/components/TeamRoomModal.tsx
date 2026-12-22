@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -26,6 +26,7 @@ import {
   type StandupStatus,
   type TeamActivityAlert,
   type TeamDecision,
+  type TeamHubTabId,
   type TeamPoll,
   type TeamStandupEntry,
   type Workspace,
@@ -37,7 +38,7 @@ import {
 } from '../lib/enterpriseLogic';
 
 export type TeamCallLaunchMode = 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN';
-type HubTab = 'overview' | 'progress' | 'meetings' | 'standups' | 'polls' | 'decisions';
+type HubTab = TeamHubTabId;
 
 interface TeamRoomModalProps {
   isOpen: boolean;
@@ -52,6 +53,7 @@ interface TeamRoomModalProps {
   decisions: TeamDecision[];
   activeTeamCalls?: LiveTeamCallDoc[];
   teamAlerts?: TeamActivityAlert[];
+  initialTab?: HubTab;
   currentUid: string;
   currentUserName: string;
   onClose: () => void;
@@ -114,6 +116,7 @@ export function TeamRoomModal({
   decisions,
   activeTeamCalls = [],
   teamAlerts = [],
+  initialTab = 'overview',
   currentUid,
   currentUserName,
   onClose,
@@ -131,9 +134,15 @@ export function TeamRoomModal({
   onAddDecision,
   onChangeMemberRole,
 }: TeamRoomModalProps) {
-  const [tab, setTab] = useState<HubTab>('overview');
+  const [tab, setTab] = useState<HubTab>(initialTab);
   const [roleFeedback, setRoleFeedback] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setTab(initialTab);
+    }
+  }, [isOpen, team?.id, initialTab]);
 
   const flashNotice = (msg: string) => {
     setActionNotice(msg);
@@ -209,13 +218,25 @@ export function TeamRoomModal({
   const actor = members.find((m) => m.uid === currentUid);
   const actorIsOwner = canMemberManageAdmins(actor, workspace);
   const dept = workspace.departments.find((d) => d.id === team.departmentId);
+  const ownerOrAdminUids = Array.from(
+    new Set([
+      workspace.ownerUid,
+      ...members
+        .filter((m) => m.role === 'owner' || m.role === 'admin')
+        .map((m) => m.uid),
+    ]),
+  );
   const linkedChannel =
-    channels.find((c) => c.teamId === team.id) || channels[0] || null;
+    channels.find((c) => c.teamId === team.id && c.kind !== 'announcement') ||
+    channels.find((c) => c.teamId === team.id) ||
+    channels.find((c) => c.kind !== 'announcement') ||
+    channels[0] ||
+    null;
   const fallbackChannelId = linkedChannel?.id || `ch_${team.id}`;
 
   const teamTasks = tasks.filter((t) => effectiveMemberUids.includes(t.assigneeUid));
   const teamMeetings = meetings.filter((m) =>
-    doesMeetingBelongToTeam(m, team, channels, effectiveMemberUids),
+    doesMeetingBelongToTeam(m, team, channels, effectiveMemberUids, ownerOrAdminUids),
   );
   const teamStandups = standups.filter((s) => s.teamId === team.id);
   const teamPolls = polls.filter((p) => p.teamId === team.id);
@@ -811,6 +832,7 @@ export function TeamRoomModal({
                 <input
                   type="text"
                   required
+                  maxLength={160}
                   value={meetTitle}
                   onChange={(e) => setMeetTitle(e.target.value)}
                   placeholder="Meeting title"
@@ -818,6 +840,7 @@ export function TeamRoomModal({
                 />
                 <input
                   type="text"
+                  maxLength={1000}
                   value={meetAgenda}
                   onChange={(e) => setMeetAgenda(e.target.value)}
                   placeholder="Agenda / goals (optional)"

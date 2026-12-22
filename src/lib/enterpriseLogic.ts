@@ -191,6 +191,8 @@ export interface MeetingItem {
   notes: string;
   actionItems: string[];
   postedSummaryToChannel: boolean;
+  /** Optional in-memory/live-event tag; omitted from Firestore meetings doc to satisfy strict rules. */
+  teamId?: string;
   createdAt: string;
 }
 
@@ -1119,7 +1121,7 @@ export type TeamLiveEventPayload =
   | { kind: 'decision'; decision: TeamDecision }
   | { kind: 'alert'; alert: TeamActivityAlert }
   | { kind: 'alert_seen'; alertIds: string[]; uid: string }
-  | { kind: 'meeting'; meeting: MeetingItem }
+  | { kind: 'meeting'; meeting: MeetingItem; teamId?: string }
   | { kind: 'meeting_rsvp'; meetingId: string; uid: string; status: RsvpStatus }
   | { kind: 'task'; task: WorkspaceTask }
   | { kind: 'task_status'; taskId: string; status: TaskStatus; updatedAt: string };
@@ -1159,6 +1161,7 @@ export function encodeTeamLiveEvent(payload: TeamLiveEventPayload): string | nul
       if (payload.kind === 'meeting') {
         const trimmed = `${TEAM_LIVE_EVENT_PREFIX}${JSON.stringify({
           kind: 'meeting',
+          ...(payload.teamId ? { teamId: payload.teamId } : {}),
           meeting: {
             ...payload.meeting,
             agenda: payload.meeting.agenda.slice(0, 400),
@@ -1358,10 +1361,15 @@ export function foldTeamLiveEvents(
         break;
       }
       case 'meeting': {
+        const resolvedTeamId =
+          (typeof ev.teamId === 'string' && ev.teamId) ||
+          (typeof ev.meeting.teamId === 'string' && ev.meeting.teamId) ||
+          undefined;
         meetings = upsertById(
           meetings,
           {
             ...ev.meeting,
+            ...(resolvedTeamId ? { teamId: resolvedTeamId } : {}),
             rsvps: ev.meeting.rsvps || {},
             actionItems: Array.isArray(ev.meeting.actionItems) ? ev.meeting.actionItems : [],
             createdAt: ev.meeting.createdAt || item.createdAt,
@@ -1412,17 +1420,57 @@ export function foldTeamLiveEvents(
   return { calls, standups, polls, decisions, alerts, meetings, tasks };
 }
 
+export type TeamHubTabId = 'overview' | 'progress' | 'meetings' | 'standups' | 'polls' | 'decisions';
+
+export function hubTabForAlertKind(kind: TeamAlertKind): TeamHubTabId {
+  switch (kind) {
+    case 'meeting':
+      return 'meetings';
+    case 'standup':
+      return 'standups';
+    case 'poll':
+      return 'polls';
+    case 'decision':
+      return 'decisions';
+    case 'task':
+      return 'progress';
+    default:
+      return 'overview';
+  }
+}
+
 export function doesMeetingBelongToTeam(
   meeting: MeetingItem,
   team: WorkspaceTeam,
   channels: WorkspaceChannel[],
   teamMemberUids: string[],
+  ownerOrAdminUids: string[] = [],
 ): boolean {
+  // Explicit teamId from live-event payload or local creation always wins.
+  if (meeting.teamId) {
+    return meeting.teamId === team.id;
+  }
+
   const teamChannelIds = new Set(
     channels.filter((c) => c.teamId === team.id).map((c) => c.id),
   );
   const linkedChannelId = channels.find((c) => c.teamId === team.id)?.id || channels[0]?.id;
   const fallbackChannelId = linkedChannelId || `ch_${team.id}`;
+
+  const channelObj = channels.find((c) => c.id === meeting.channelId);
+  if (channelObj?.teamId && channelObj.teamId !== team.id) {
+    return false;
+  }
+  // Only treat synthetic `ch_team_*` (or exact `ch_<otherTeamId>`) fallbacks as belonging to another team.
+  if (
+    meeting.channelId.startsWith('ch_team_') &&
+    meeting.channelId !== `ch_${team.id}`
+  ) {
+    return false;
+  }
+  if (meeting.channelId.startsWith('ch_t') && meeting.channelId !== `ch_${team.id}` && !channelObj) {
+    return false;
+  }
 
   if (
     meeting.channelId === fallbackChannelId ||
@@ -1434,18 +1482,25 @@ export function doesMeetingBelongToTeam(
     return true;
   }
 
-  const channelObj = channels.find((c) => c.id === meeting.channelId);
-  if (channelObj?.teamId && channelObj.teamId !== team.id) {
-    return false;
-  }
-  if (meeting.channelId.startsWith('ch_') && meeting.channelId !== `ch_${team.id}`) {
-    return false;
+  // Workspace-wide channels (no teamId) such as #general created with makeClientId('ch') -> ch_...
+  // should be visible to members of every team in that workspace.
+  if (channelObj && !channelObj.teamId) {
+    return true;
   }
 
-  return (
-    meeting.channelId === 'general' ||
-    meeting.channelId === '' ||
-    teamMemberUids.includes(meeting.organizerUid)
-  );
+  if (meeting.channelId === 'general' || meeting.channelId === '') {
+    return true;
+  }
+  if (teamMemberUids.includes(meeting.organizerUid)) {
+    return true;
+  }
+  if (
+    (channels.length === 0 || (meeting.channelId.startsWith('ch_') && !channelObj)) &&
+    ownerOrAdminUids.includes(meeting.organizerUid)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 

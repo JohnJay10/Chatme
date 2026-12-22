@@ -92,6 +92,7 @@ import {
   getDueFollowUpReminders,
   getDueScheduledMessages,
   getThreadReplies,
+  hubTabForAlertKind,
   isAlertUnreadForUser,
   isMemberAccessActive,
   isTeamLiveEventMessage,
@@ -121,6 +122,7 @@ import {
   type TeamAlertKind,
   type TeamCallMode,
   type TeamDecision,
+  type TeamHubTabId,
   type TeamPoll,
   type TeamStandupEntry,
   type WebhookSubscription,
@@ -351,6 +353,7 @@ function ChatMeWorkspace() {
     coScreen: false,
   });
   const [selectedTeamIdForHub, setSelectedTeamIdForHub] = useState<string | null>(null);
+  const [selectedTeamHubTab, setSelectedTeamHubTab] = useState<TeamHubTabId>('overview');
   const [teamHubStore, setTeamHubStore] = useState<{
     standups: TeamStandupEntry[];
     polls: TeamPoll[];
@@ -1272,15 +1275,22 @@ function ChatMeWorkspace() {
           if (folded.meetings.length > 0) {
             setEnterprise((prev) => {
               let meetings = prev.meetings;
-              for (const m of folded.meetings) {
+              for (const rawM of folded.meetings) {
+                const m: MeetingItem = { ...rawM, workspaceId: liveWorkspaceId };
                 const existing = meetings.find((x) => x.id === m.id);
                 if (!existing) {
                   meetings = [m, ...meetings];
                 } else {
                   const mergedRsvps = { ...existing.rsvps, ...m.rsvps };
+                  const resolvedTeamId = m.teamId || existing.teamId;
                   meetings = meetings.map((x) =>
                     x.id === m.id
-                      ? { ...x, ...m, rsvps: mergedRsvps }
+                      ? {
+                          ...x,
+                          ...m,
+                          ...(resolvedTeamId ? { teamId: resolvedTeamId } : {}),
+                          rsvps: mergedRsvps,
+                        }
                       : x,
                   );
                 }
@@ -1345,7 +1355,9 @@ function ChatMeWorkspace() {
           channelEventsInitDoneRef.current = liveWorkspaceId;
         }
       },
-      () => undefined,
+      (err) => {
+        console.warn('[TeamLive] channelMessages listener error:', err);
+      },
     );
 
     const unsubTasks = onSnapshot(
@@ -1499,7 +1511,12 @@ function ChatMeWorkspace() {
             byId.set(
               rm.id,
               existing
-                ? { ...existing, ...rm, rsvps: { ...existing.rsvps, ...rm.rsvps } }
+                ? {
+                    ...existing,
+                    ...rm,
+                    ...(existing.teamId ? { teamId: existing.teamId } : {}),
+                    rsvps: { ...existing.rsvps, ...rm.rsvps },
+                  }
                 : rm,
             );
           }
@@ -1512,7 +1529,9 @@ function ChatMeWorkspace() {
           };
         });
       },
-      () => undefined,
+      (err) => {
+        console.warn('[Meetings] listener error:', err);
+      },
     );
 
     const unsubTeamCalls = onSnapshot(
@@ -4402,7 +4421,8 @@ function ChatMeWorkspace() {
           meetings: [newMeeting, ...prev.meetings],
         }));
         if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
-          publishTeamLiveEvent({ kind: 'meeting', meeting: newMeeting });
+          const chTeamId = enterprise.channels.find((c) => c.id === channelId)?.teamId;
+          publishTeamLiveEvent({ kind: 'meeting', meeting: newMeeting, teamId: chTeamId }, chTeamId);
           void setDoc(doc(db, 'workspaces', targetWsId, 'meetings', meetId), {
             id: meetId,
             workspaceId: targetWsId,
@@ -4419,7 +4439,9 @@ function ChatMeWorkspace() {
             postedSummaryToChannel: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          }).catch(() => undefined);
+          }).catch((err: unknown) => {
+            console.warn('[Meetings] /meet setDoc error:', err);
+          });
         } else {
           broadcastTeamDemo({ type: 'meeting_add', wsId: targetWsId, meeting: newMeeting });
         }
@@ -6095,6 +6117,7 @@ function ChatMeWorkspace() {
             <button
               type="button"
               onClick={() => {
+                setSelectedTeamHubTab(hubTabForAlertKind(liveToastAlert.kind));
                 setSelectedTeamIdForHub(liveToastAlert.teamId);
                 handleMarkAlertRead(liveToastAlert.id);
                 setLiveToastAlert(null);
@@ -6120,7 +6143,10 @@ function ChatMeWorkspace() {
         currentUid={userProfile.uid}
         onMarkAllRead={handleMarkAllAlertsRead}
         onMarkAlertRead={handleMarkAlertRead}
-        onOpenTeam={(teamId) => setSelectedTeamIdForHub(teamId)}
+        onOpenTeam={(teamId, alertKind) => {
+          setSelectedTeamHubTab(alertKind ? hubTabForAlertKind(alertKind) : 'overview');
+          setSelectedTeamIdForHub(teamId);
+        }}
         onJoinCall={handleJoinLiveTeamCall}
       />
       {pendingInvite && (
@@ -6792,7 +6818,10 @@ function ChatMeWorkspace() {
           };
         }}
         onChangeMemberRole={handleChangeMemberRole}
-        onOpenTeamHub={(team) => setSelectedTeamIdForHub(team.id)}
+        onOpenTeamHub={(team) => {
+          setSelectedTeamHubTab('overview');
+          setSelectedTeamIdForHub(team.id);
+        }}
         onStartTeamCall={handleStartTeamCall}
         activeTeamCalls={activeLiveCallsForWs}
         onJoinTeamCall={handleJoinLiveTeamCall}
@@ -7289,7 +7318,11 @@ function ChatMeWorkspace() {
             }
             appendAuditLog('meeting.scheduled', input.title, `Meeting scheduled`);
             if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal') {
-              publishTeamLiveEvent({ kind: 'meeting', meeting: newMeeting }, firstTeamId);
+              const chTeamId = enterprise.channels.find((c) => c.id === resolvedChannelId)?.teamId;
+              publishTeamLiveEvent(
+                { kind: 'meeting', meeting: newMeeting, teamId: chTeamId },
+                firstTeamId,
+              );
               void setDoc(doc(db, 'workspaces', targetWsId, 'meetings', meetId), {
                 id: meetId,
                 workspaceId: targetWsId,
@@ -7306,7 +7339,9 @@ function ChatMeWorkspace() {
                 postedSummaryToChannel: false,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              }).catch(() => undefined);
+              }).catch((err: unknown) => {
+                console.warn('[Meetings] WorkHub setDoc error:', err);
+              });
             } else {
               broadcastTeamDemo({ type: 'meeting_add', wsId: targetWsId, meeting: newMeeting });
             }
@@ -8263,7 +8298,7 @@ function ChatMeWorkspace() {
         team={
           enterprise.workspace?.teams.find((t) => t.id === selectedTeamIdForHub) || null
         }
-        channels={enterprise.channels}
+        channels={workspaceChannels}
         members={enterprise.members}
         tasks={scopedTasks}
         meetings={scopedMeetings}
@@ -8272,9 +8307,13 @@ function ChatMeWorkspace() {
         decisions={teamHubStore.decisions}
         activeTeamCalls={activeLiveCallsForWs}
         teamAlerts={teamAlerts}
+        initialTab={selectedTeamHubTab}
         currentUid={userProfile.uid}
         currentUserName={userProfile.displayName}
-        onClose={() => setSelectedTeamIdForHub(null)}
+        onClose={() => {
+          setSelectedTeamIdForHub(null);
+          setSelectedTeamHubTab('overview');
+        }}
         onOpenChannel={(chId) => {
           setActiveChannelId(chId);
           setActiveConvId(null);
@@ -8352,38 +8391,47 @@ function ChatMeWorkspace() {
             pickLiveSyncChannelId(wsId, selectedTeamIdForHub || undefined) ||
             'general';
           const meetingId = makeClientId('meet');
-          const newMeeting: MeetingItem = {
+          const teamIdTag = selectedTeamIdForHub || undefined;
+          const safeTitle = title.trim().slice(0, 160);
+          const safeAgenda = agenda.trim().slice(0, 1000);
+          const safeOrganizerName = userProfile.displayName.slice(0, 80);
+          const firestoreMeeting: MeetingItem = {
             id: meetingId,
             workspaceId: wsId,
             channelId: resolvedChannelId,
-            title,
-            agenda,
+            title: safeTitle,
+            agenda: safeAgenda,
             startIso,
             endIso,
-            organizerUid: userProfile.uid,
-            organizerName: userProfile.displayName,
-            rsvps: { [userProfile.uid]: 'going' },
+            organizerUid: !isDemoMode && fbUser ? fbUser.uid : userProfile.uid,
+            organizerName: safeOrganizerName,
+            rsvps: { [!isDemoMode && fbUser ? fbUser.uid : userProfile.uid]: 'going' },
             notes: '',
             actionItems: [],
             postedSummaryToChannel: false,
             createdAt: new Date().toISOString(),
           };
+          const localMeeting: MeetingItem = teamIdTag
+            ? { ...firestoreMeeting, teamId: teamIdTag }
+            : firestoreMeeting;
           setEnterprise((prev) => ({
             ...prev,
-            meetings: [newMeeting, ...prev.meetings],
+            meetings: [localMeeting, ...prev.meetings],
           }));
           if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
             publishTeamLiveEvent(
-              { kind: 'meeting', meeting: newMeeting },
-              selectedTeamIdForHub || undefined,
+              { kind: 'meeting', meeting: firestoreMeeting, teamId: teamIdTag },
+              teamIdTag,
             );
             void setDoc(doc(db, 'workspaces', wsId, 'meetings', meetingId), {
-              ...newMeeting,
+              ...firestoreMeeting,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
+            }).catch((err: unknown) => {
+              console.warn('[Meetings] TeamHub setDoc error:', err);
+            });
           } else {
-            broadcastTeamDemo({ type: 'meeting_add', wsId, meeting: newMeeting });
+            broadcastTeamDemo({ type: 'meeting_add', wsId, meeting: localMeeting });
           }
           if (selectedTeamIdForHub) {
             emitTeamAlert({

@@ -27,7 +27,7 @@ interface TeamNotificationsBellProps {
   currentUid: string;
   onMarkAllRead: () => void;
   onMarkAlertRead: (alertId: string) => void;
-  onOpenTeam: (teamId: string) => void;
+  onOpenTeam: (teamId: string, alertKind?: TeamAlertKind) => void;
   onJoinCall: (call: LiveTeamCallDoc) => void;
 }
 
@@ -195,7 +195,7 @@ export function TeamNotificationsBell({
                     type="button"
                     onClick={() => {
                       if (unread) onMarkAlertRead(alert.id);
-                      onOpenTeam(alert.teamId);
+                      onOpenTeam(alert.teamId, alert.kind);
                       setOpen(false);
                     }}
                     className={`w-full px-3.5 py-2.5 text-left flex items-start gap-2.5 hover:bg-slate-50 cursor-pointer ${

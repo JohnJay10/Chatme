@@ -22,6 +22,7 @@ import {
   evaluateFocusRouting,
   foldTeamLiveEvents,
   formatTeamCallModeLabel,
+  hubTabForAlertKind,
   generateScopedApiKeyMaterial,
   getAnnouncementReadAnalytics,
   getDueFollowUpReminders,
@@ -742,6 +743,64 @@ test('team live event codec and deterministic fold over channelMessages', () => 
     ),
     true,
   );
+  // Real makeClientId('ch') channel IDs start with `ch_`; workspace-wide #general must stay visible
+  assert.equal(
+    doesMeetingBelongToTeam(
+      { ...foldedMeetings.meetings[0], channelId: 'ch_abc123general', organizerUid: 'u_owner' },
+      teamB,
+      [{ id: 'ch_abc123general', workspaceId: 'ws1', name: 'general', topic: '', kind: 'standard', disappearingTtlSec: 0, aiSummaryOptIn: false, createdBy: 'u_owner', createdAt: '2026-05-01T00:00:00Z' }],
+      ['u3'],
+      ['u_owner'],
+    ),
+    true,
+  );
+  // Synthetic fallback `ch_team_<other>` and another team's dedicated `ch_...` stay hidden
+  assert.equal(
+    doesMeetingBelongToTeam(
+      { ...foldedMeetings.meetings[0], channelId: 'ch_team_other' },
+      teamA,
+      [],
+      ['u1', 'u2'],
+    ),
+    false,
+  );
+  assert.equal(
+    doesMeetingBelongToTeam(
+      { ...foldedMeetings.meetings[0], channelId: 'ch_legal_only' },
+      teamA,
+      [{ id: 'ch_legal_only', workspaceId: 'ws1', name: 'legal', topic: '', kind: 'standard', teamId: 't2', disappearingTtlSec: 0, aiSummaryOptIn: false, createdBy: 'u3', createdAt: '2026-05-01T00:00:00Z' }],
+      ['u1', 'u2'],
+    ),
+    false,
+  );
+  // Owner-scheduled meeting stays visible even before channel docs finish syncing
+  assert.equal(
+    doesMeetingBelongToTeam(
+      { ...foldedMeetings.meetings[0], channelId: 'ch_pending_sync', organizerUid: 'u_owner' },
+      teamB,
+      [],
+      ['u3'],
+      ['u_owner'],
+    ),
+    true,
+  );
+  // Explicit teamId carried on meeting live-event round-trips and takes precedence
+  const rawTaggedMeeting = encodeTeamLiveEvent({
+    kind: 'meeting',
+    teamId: 't2',
+    meeting: { ...foldedMeetings.meetings[0], id: 'm_tagged', channelId: 'ch_abc123general' },
+  });
+  const foldedTagged = foldTeamLiveEvents(
+    [{ payload: parseTeamLiveEvent(rawTaggedMeeting || '')!, createdAt: '2026-05-01T10:07:30Z' }],
+  );
+  assert.equal(foldedTagged.meetings[0].teamId, 't2');
+  assert.equal(doesMeetingBelongToTeam(foldedTagged.meetings[0], teamB, [], ['u3']), true);
+  assert.equal(doesMeetingBelongToTeam(foldedTagged.meetings[0], teamA, [], ['u1', 'u2']), false);
+  assert.equal(hubTabForAlertKind('meeting'), 'meetings');
+  assert.equal(hubTabForAlertKind('standup'), 'standups');
+  assert.equal(hubTabForAlertKind('poll'), 'polls');
+  assert.equal(hubTabForAlertKind('decision'), 'decisions');
+  assert.equal(hubTabForAlertKind('task'), 'progress');
 
   // Task + task status events round-trip over channelMessages
   const rawTask = encodeTeamLiveEvent({
