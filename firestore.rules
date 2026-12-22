@@ -504,6 +504,88 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTeamCall(data, workspaceId, callId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'teamName', 'title', 'mode', 'callType', 'initiatorUid', 'initiatorName', 'participantUids', 'activeParticipantUids', 'status', 'coControlGranted', 'startedAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'teamName', 'title', 'mode', 'callType', 'initiatorUid', 'initiatorName', 'participantUids', 'activeParticipantUids', 'status', 'coControlGranted', 'strokesJson', 'pinsJson', 'startedAt', 'updatedAt', 'endedAt'])
+        && data.id == callId
+        && data.workspaceId == workspaceId
+        && isValidId(data.teamId)
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.mode in ['VOICE', 'VIDEO', 'SCREEN', 'COSCREEN']
+        && data.callType in ['AUDIO', 'VIDEO']
+        && isValidId(data.initiatorUid)
+        && data.initiatorName is string && data.initiatorName.size() >= 1 && data.initiatorName.size() <= 80
+        && data.participantUids is list && data.participantUids.size() <= 200
+        && data.activeParticipantUids is list && data.activeParticipantUids.size() <= 200
+        && data.status in ['ACTIVE', 'ENDED']
+        && data.coControlGranted is bool
+        && (!('strokesJson' in data) || (data.strokesJson is string && data.strokesJson.size() <= 120000))
+        && (!('pinsJson' in data) || (data.pinsJson is string && data.pinsJson.size() <= 30000))
+        && data.startedAt is string && data.startedAt.size() <= 64
+        && data.updatedAt is timestamp
+        && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    function isValidTeamStandup(data, workspaceId, standupId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'authorUid', 'authorName', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'authorUid', 'authorName', 'yesterday', 'today', 'blockers', 'status', 'createdAt'])
+        && data.id == standupId
+        && data.workspaceId == workspaceId
+        && isValidId(data.teamId)
+        && isValidId(data.authorUid)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+        && (!('yesterday' in data) || (data.yesterday is string && data.yesterday.size() <= 1000))
+        && (!('today' in data) || (data.today is string && data.today.size() <= 1000))
+        && (!('blockers' in data) || (data.blockers is string && data.blockers.size() <= 1000))
+        && data.status in ['on_track', 'need_help', 'blocked']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTeamPoll(data, workspaceId, pollId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'question', 'options', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'question', 'options', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.id == pollId
+        && data.workspaceId == workspaceId
+        && isValidId(data.teamId)
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 240
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 8
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeamDecision(data, workspaceId, decisionId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'title', 'decidedByUid', 'decidedByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'title', 'rationale', 'decidedByUid', 'decidedByName', 'createdAt'])
+        && data.id == decisionId
+        && data.workspaceId == workspaceId
+        && isValidId(data.teamId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('rationale' in data) || (data.rationale is string && data.rationale.size() <= 1500))
+        && isValidId(data.decidedByUid)
+        && data.decidedByName is string && data.decidedByName.size() >= 1 && data.decidedByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTeamAlert(data, workspaceId, alertId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'teamName', 'kind', 'title', 'body', 'actorUid', 'actorName', 'seenByUids', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'teamName', 'kind', 'title', 'body', 'actorUid', 'actorName', 'actionRefId', 'seenByUids', 'createdAt'])
+        && data.id == alertId
+        && data.workspaceId == workspaceId
+        && isValidId(data.teamId)
+        && data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 100
+        && data.kind in ['call', 'screen', 'coscreen', 'task', 'meeting', 'standup', 'poll', 'decision', 'role']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 400
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && (!('actionRefId' in data) || isValidId(data.actionRefId))
+        && data.seenByUids is list && data.seenByUids.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
     function isValidAuditLogEntry(data, workspaceId, logId) {
       return data.keys().hasAll(['id', 'workspaceId', 'actorUid', 'action', 'createdAt'])
         && data.keys().hasOnly(['id', 'workspaceId', 'actorUid', 'actorName', 'action', 'targetLabel', 'details', 'createdAt'])
@@ -1250,6 +1332,110 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['rsvps', 'notes', 'actionItems', 'postedSummaryToChannel', 'updatedAt']);
+      }
+
+      match /teamCalls/{callId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(callId)
+          && isValidTeamCall(incoming(), workspaceId, callId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().initiatorUid == request.auth.uid
+          && incoming().status == 'ACTIVE'
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(callId)
+          && isValidTeamCall(incoming(), workspaceId, callId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().teamId == existing().teamId
+          && incoming().initiatorUid == existing().initiatorUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['activeParticipantUids', 'status', 'coControlGranted', 'strokesJson', 'pinsJson', 'endedAt', 'updatedAt']);
+      }
+
+      match /teamStandups/{standupId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(standupId)
+          && isValidTeamStandup(incoming(), workspaceId, standupId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /teamPolls/{pollId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(pollId)
+          && isValidTeamPoll(incoming(), workspaceId, pollId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(pollId)
+          && isValidTeamPoll(incoming(), workspaceId, pollId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().teamId == existing().teamId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['options', 'updatedAt']);
+      }
+
+      match /teamDecisions/{decisionId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(decisionId)
+          && isValidTeamDecision(incoming(), workspaceId, decisionId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().decidedByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /teamAlerts/{alertId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(alertId)
+          && isValidTeamAlert(incoming(), workspaceId, alertId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(alertId)
+          && isValidTeamAlert(incoming(), workspaceId, alertId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().actorUid == existing().actorUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['seenByUids'])
+          && request.auth.uid in incoming().seenByUids
+          && incoming().seenByUids.hasAll(existing().seenByUids);
       }
 
       match /auditLogs/{logId} {

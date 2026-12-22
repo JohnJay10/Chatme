@@ -1015,3 +1015,85 @@ export function toggleTeamPollVote(
   };
 }
 
+export type TeamAlertKind =
+  | 'call'
+  | 'screen'
+  | 'coscreen'
+  | 'task'
+  | 'meeting'
+  | 'standup'
+  | 'poll'
+  | 'decision'
+  | 'role';
+
+export type TeamCallMode = 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN';
+
+export interface TeamActivityAlert {
+  id: string;
+  workspaceId: string;
+  teamId: string;
+  teamName: string;
+  kind: TeamAlertKind;
+  title: string;
+  body: string;
+  actorUid: string;
+  actorName: string;
+  actionRefId?: string;
+  seenByUids: string[];
+  createdAt: string;
+}
+
+export interface LiveTeamCallDoc {
+  id: string;
+  workspaceId: string;
+  teamId: string;
+  teamName: string;
+  title: string;
+  mode: TeamCallMode;
+  callType: 'AUDIO' | 'VIDEO';
+  initiatorUid: string;
+  initiatorName: string;
+  participantUids: string[];
+  activeParticipantUids: string[];
+  status: 'ACTIVE' | 'ENDED';
+  coControlGranted: boolean;
+  strokesJson?: string;
+  pinsJson?: string;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+}
+
+export function isAlertUnreadForUser(alert: TeamActivityAlert, uid: string): boolean {
+  if (!uid) return false;
+  if (alert.actorUid === uid) return false;
+  return !alert.seenByUids.includes(uid);
+}
+
+export function countUnreadTeamAlerts(alerts: TeamActivityAlert[], uid: string): number {
+  if (!uid) return 0;
+  return alerts.reduce((count, a) => count + (isAlertUnreadForUser(a, uid) ? 1 : 0), 0);
+}
+
+export function formatTeamCallModeLabel(mode: TeamCallMode): string {
+  switch (mode) {
+    case 'VOICE':
+      return 'Voice Call';
+    case 'VIDEO':
+      return 'Video Call';
+    case 'SCREEN':
+      return 'Screen Share';
+    case 'COSCREEN':
+      return 'Co-Screen Board';
+  }
+}
+
+export function upsertById<T extends { id: string }>(list: T[], item: T, maxItems = 100): T[] {
+  const existingIdx = list.findIndex((x) => x.id === item.id);
+  if (existingIdx === -1) {
+    return [item, ...list].slice(0, maxItems);
+  }
+  const next = list.slice();
+  next[existingIdx] = item;
+  return next;
+}

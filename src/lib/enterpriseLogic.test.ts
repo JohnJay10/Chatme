@@ -16,20 +16,25 @@ import {
   computeDisappearingExpiryIso,
   computeTeamProgress,
   countThreadRepliesByParent,
+  countUnreadTeamAlerts,
   evaluateFocusRouting,
+  formatTeamCallModeLabel,
   generateScopedApiKeyMaterial,
   getAnnouncementReadAnalytics,
   getDueFollowUpReminders,
   getDueScheduledMessages,
   getThreadReplies,
+  isAlertUnreadForUser,
   isMemberAccessActive,
   isMessageExpiredByTimer,
   parseSlashCommand,
   searchSharedDocuments,
   toggleMemberInTeam,
   toggleTeamPollVote,
+  upsertById,
   type ChannelMessage,
   type FocusModeSettings,
+  type TeamActivityAlert,
   type TeamPoll,
   type Workspace,
   type WorkspaceChannel,
@@ -519,4 +524,37 @@ test('toggleTeamPollVote enforces single choice and allows toggling off', () => 
   const toggledOff = toggleTeamPollVote(switched, 'opt2', 'u1');
   assert.deepEqual(toggledOff.options[1].voterUids, ['u2']);
 });
+
+test('team activity alert unread tracking, labels, and idempotent upsert', () => {
+  const alertSelf: TeamActivityAlert = {
+    id: 'a1',
+    workspaceId: 'w1',
+    teamId: 't1',
+    teamName: 'Core',
+    kind: 'call',
+    title: 'Call started',
+    body: 'Join now',
+    actorUid: 'u1',
+    actorName: 'John',
+    seenByUids: ['u1'],
+    createdAt: '2026-05-01T10:00:00Z',
+  };
+  const alertPeer: TeamActivityAlert = {
+    ...alertSelf,
+    id: 'a2',
+    actorUid: 'u2',
+    actorName: 'Ada',
+    seenByUids: ['u2'],
+  };
+
+  assert.equal(isAlertUnreadForUser(alertSelf, 'u1'), false);
+  assert.equal(isAlertUnreadForUser(alertPeer, 'u1'), true);
+  assert.equal(countUnreadTeamAlerts([alertSelf, alertPeer], 'u1'), 1);
+  assert.equal(formatTeamCallModeLabel('COSCREEN'), 'Co-Screen Board');
+
+  const merged = upsertById([alertSelf], { ...alertSelf, title: 'Updated' });
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].title, 'Updated');
+});
+
 

@@ -7,6 +7,7 @@ export interface OutsideNotificationPayload {
   data?: {
     conversationId?: string;
     callId?: string;
+    teamId?: string;
   };
 }
 

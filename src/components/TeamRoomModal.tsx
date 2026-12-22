@@ -20,8 +20,10 @@ import { Avatar } from './Avatar';
 import {
   canMemberManageAdmins,
   computeTeamProgress,
+  type LiveTeamCallDoc,
   type MeetingItem,
   type StandupStatus,
+  type TeamActivityAlert,
   type TeamDecision,
   type TeamPoll,
   type TeamStandupEntry,
@@ -47,11 +49,14 @@ interface TeamRoomModalProps {
   standups: TeamStandupEntry[];
   polls: TeamPoll[];
   decisions: TeamDecision[];
+  activeTeamCalls?: LiveTeamCallDoc[];
+  teamAlerts?: TeamActivityAlert[];
   currentUid: string;
   currentUserName: string;
   onClose: () => void;
   onOpenChannel: (channelId: string) => void;
   onStartTeamCall: (team: WorkspaceTeam, mode: TeamCallLaunchMode) => void;
+  onJoinCall?: (call: LiveTeamCallDoc) => void;
   onAssignTask: (input: {
     title: string;
     assigneeUid: string;
@@ -106,11 +111,14 @@ export function TeamRoomModal({
   standups,
   polls,
   decisions,
+  activeTeamCalls = [],
+  teamAlerts = [],
   currentUid,
   currentUserName,
   onClose,
   onOpenChannel,
   onStartTeamCall,
+  onJoinCall,
   onAssignTask,
   onCycleTaskStatus,
   onScheduleMeeting,
@@ -124,6 +132,14 @@ export function TeamRoomModal({
 }: TeamRoomModalProps) {
   const [tab, setTab] = useState<HubTab>('overview');
   const [roleFeedback, setRoleFeedback] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+
+  const flashNotice = (msg: string) => {
+    setActionNotice(msg);
+    setTimeout(() => {
+      setActionNotice((cur) => (cur === msg ? null : cur));
+    }, 3500);
+  };
 
   // Assign task form
   const [taskTitle, setTaskTitle] = useState('');
@@ -213,29 +229,33 @@ export function TeamRoomModal({
   const handleAssignTask = (e: FormEvent) => {
     e.preventDefault();
     if (!taskTitle.trim()) return;
+    const title = taskTitle.trim();
     onAssignTask({
-      title: taskTitle.trim(),
+      title,
       assigneeUid: taskAssigneeUid || effectiveMemberUids[0] || currentUid,
       dueDate: taskDue,
       priority: taskPriority,
       channelId: fallbackChannelId,
     });
+    flashNotice(`Task "${title}" assigned — team notified live.`);
     setTaskTitle('');
   };
 
   const handleScheduleMeeting = (e: FormEvent) => {
     e.preventDefault();
     if (!meetTitle.trim()) return;
+    const title = meetTitle.trim();
     const start = new Date(meetDate);
     const startIso = Number.isNaN(start.getTime()) ? new Date().toISOString() : start.toISOString();
     const endIso = new Date(Date.parse(startIso) + 45 * 60_000).toISOString();
     onScheduleMeeting({
-      title: meetTitle.trim(),
+      title,
       agenda: meetAgenda.trim() || `${team.name} sync`,
       startIso,
       endIso,
       channelId: fallbackChannelId,
     });
+    flashNotice(`Meeting "${title}" scheduled — team notified live.`);
     setMeetTitle('');
     setMeetAgenda('');
   };
@@ -252,6 +272,7 @@ export function TeamRoomModal({
       postToChat: stCrossPost,
       channelId: linkedChannel?.id || null,
     });
+    flashNotice('Standup posted — team members notified live.');
     setStYesterday('');
     setStToday('');
     setStBlockers('');
@@ -266,6 +287,7 @@ export function TeamRoomModal({
       question: pollQ.trim(),
       options,
     });
+    flashNotice('Poll launched — team members notified live.');
     setPollQ('');
     setPollOptA('');
     setPollOptB('');
@@ -280,9 +302,13 @@ export function TeamRoomModal({
       title: decTitle.trim(),
       rationale: decRationale.trim(),
     });
+    flashNotice('Decision saved — team members notified live.');
     setDecTitle('');
     setDecRationale('');
   };
+
+  const liveCallsForTeam = activeTeamCalls.filter((c) => c.teamId === team.id);
+  const recentAlertsForTeam = teamAlerts.filter((a) => a.teamId === team.id).slice(0, 4);
 
   const tabs: { id: HubTab; label: string; icon: typeof Users }[] = [
     { id: 'overview', label: 'Overview', icon: Users },
@@ -328,6 +354,18 @@ export function TeamRoomModal({
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
+            const count =
+              t.id === 'progress'
+                ? teamTasks.length
+                : t.id === 'meetings'
+                ? teamMeetings.length
+                : t.id === 'standups'
+                ? teamStandups.length
+                : t.id === 'polls'
+                ? teamPolls.length
+                : t.id === 'decisions'
+                ? teamDecisions.length
+                : 0;
             return (
               <button
                 key={t.id}
@@ -341,15 +379,67 @@ export function TeamRoomModal({
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
                 {t.label}
+                {t.id === 'overview' && liveCallsForTeam.length > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                )}
+                {count > 0 && (
+                  <span
+                    className={`text-[10px] px-1.5 rounded-full tabular-nums ${
+                      active ? 'bg-white/25 text-white' : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
+        {actionNotice && (
+          <div
+            role="status"
+            className="mx-5 mt-3 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-800 flex items-center gap-2 shrink-0"
+          >
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{actionNotice}</span>
+          </div>
+        )}
+
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {tab === 'overview' && (
             <>
+              {liveCallsForTeam.length > 0 && (
+                <section aria-label="Live sessions for this team" className="space-y-2">
+                  {liveCallsForTeam.map((call) => (
+                    <div
+                      key={call.id}
+                      className="rounded-2xl border border-emerald-300 bg-emerald-50 p-3.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-emerald-950 flex items-center gap-1.5 truncate">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                          LIVE NOW · {call.title}
+                        </p>
+                        <p className="text-[11px] text-emerald-800 mt-0.5 truncate">
+                          Started by {call.initiatorName} · {call.activeParticipantUids.length} active
+                        </p>
+                      </div>
+                      {onJoinCall && (
+                        <button
+                          type="button"
+                          onClick={() => onJoinCall(call)}
+                          className="h-9 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer shrink-0"
+                        >
+                          Join Now
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+
               {/* Quick Actions */}
               <section aria-label="Team quick actions" className="space-y-2.5">
                 <h4 className="text-xs font-bold text-slate-800">Team Functions</h4>
@@ -463,6 +553,26 @@ export function TeamRoomModal({
                   </p>
                 </div>
               </div>
+
+              {/* Recent Live Activity Feed */}
+              {recentAlertsForTeam.length > 0 && (
+                <section aria-label="Recent team activity" className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-800">Recent Live Activity</h4>
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl">
+                    {recentAlertsForTeam.map((a) => (
+                      <div key={a.id} className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{a.title}</p>
+                          <p className="text-[11px] text-slate-500 truncate">{a.body}</p>
+                        </div>
+                        <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                          {new Date(a.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Roster + Owner-Only Make/Remove Admin */}
               <section aria-label="Team roster" className="space-y-2.5">

@@ -42,7 +42,17 @@ interface GroupCallOverlayProps {
   currentUserName?: string;
   initialScreenShare?: boolean;
   initialCoScreen?: boolean;
+  remoteCoControlGranted?: boolean;
+  remoteStrokesJson?: string;
+  remotePinsJson?: string;
+  isInitiator?: boolean;
+  onSyncCoScreen?: (patch: {
+    coControlGranted?: boolean;
+    strokesJson?: string;
+    pinsJson?: string;
+  }) => void;
   onEndCall: () => void;
+  onEndCallForAll?: () => void;
 }
 
 export function GroupCallOverlay({
@@ -51,7 +61,13 @@ export function GroupCallOverlay({
   currentUserName = 'You',
   initialScreenShare = false,
   initialCoScreen = false,
+  remoteCoControlGranted,
+  remoteStrokesJson,
+  remotePinsJson,
+  isInitiator = false,
+  onSyncCoScreen,
   onEndCall,
+  onEndCallForAll,
 }: GroupCallOverlayProps) {
   const [muted, setMuted] = useState(false);
   const [videoOff, setVideoOff] = useState(false);
@@ -139,6 +155,33 @@ export function GroupCallOverlay({
     }
   }, [screenStream, coScreenOpen]);
 
+  // Apply live remote Co-Screen updates (strokes, pinned notes, co-control)
+  useEffect(() => {
+    if (typeof remoteCoControlGranted === 'boolean') {
+      setCoControlGranted(remoteCoControlGranted);
+    }
+  }, [remoteCoControlGranted]);
+
+  useEffect(() => {
+    if (!remoteStrokesJson) return;
+    try {
+      const parsed = JSON.parse(remoteStrokesJson) as DrawStroke[];
+      if (Array.isArray(parsed)) setStrokes(parsed);
+    } catch {
+      // Ignore malformed remote JSON
+    }
+  }, [remoteStrokesJson]);
+
+  useEffect(() => {
+    if (!remotePinsJson) return;
+    try {
+      const parsed = JSON.parse(remotePinsJson) as StickyPin[];
+      if (Array.isArray(parsed)) setPins(parsed);
+    } catch {
+      // Ignore malformed remote JSON
+    }
+  }, [remotePinsJson]);
+
   if (!call) return null;
 
   const participantList = call.participantUids.map((uid) => {
@@ -192,7 +235,11 @@ export function GroupCallOverlay({
 
   const handleStageMouseUp = () => {
     if (activeStroke && activeStroke.points.length > 0) {
-      setStrokes((prev) => [...prev, activeStroke]);
+      const nextStrokes = [...strokes, activeStroke].slice(-60);
+      setStrokes(nextStrokes);
+      if (onSyncCoScreen) {
+        onSyncCoScreen({ strokesJson: JSON.stringify(nextStrokes) });
+      }
     }
     setActiveStroke(null);
   };
@@ -202,8 +249,8 @@ export function GroupCallOverlay({
       setPendingPinPos(null);
       return;
     }
-    setPins((prev) => [
-      ...prev,
+    const nextPins: StickyPin[] = [
+      ...pins,
       {
         id: `pin_${Date.now()}`,
         x: pendingPinPos.x,
@@ -211,7 +258,11 @@ export function GroupCallOverlay({
         text: pendingPinText.trim(),
         author: currentUserName,
       },
-    ]);
+    ].slice(-40);
+    setPins(nextPins);
+    if (onSyncCoScreen) {
+      onSyncCoScreen({ pinsJson: JSON.stringify(nextPins) });
+    }
     setPendingPinPos(null);
     setPendingPinText('');
   };
@@ -335,7 +386,11 @@ export function GroupCallOverlay({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setCoControlGranted((v) => !v)}
+                  onClick={() => {
+                    const next = !coControlGranted;
+                    setCoControlGranted(next);
+                    if (onSyncCoScreen) onSyncCoScreen({ coControlGranted: next });
+                  }}
                   className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                     coControlGranted
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
@@ -350,6 +405,9 @@ export function GroupCallOverlay({
                   onClick={() => {
                     setStrokes([]);
                     setPins([]);
+                    if (onSyncCoScreen) {
+                      onSyncCoScreen({ strokesJson: '[]', pinsJson: '[]' });
+                    }
                   }}
                   aria-label="Clear annotations"
                   className="h-8 px-2.5 rounded-lg bg-slate-700/70 text-slate-200 hover:bg-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -598,6 +656,20 @@ export function GroupCallOverlay({
             <PhoneOff className="w-4 h-4" />
             Leave
           </button>
+
+          {isInitiator && onEndCallForAll && (
+            <button
+              type="button"
+              onClick={() => {
+                stopScreenShare();
+                onEndCallForAll();
+              }}
+              aria-label="End call for everyone"
+              className="min-h-[44px] px-4 rounded-xl bg-red-900/80 border border-red-500/40 text-red-100 text-xs font-semibold hover:bg-red-800 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              End for All
+            </button>
+          )}
         </div>
       </div>
     </div>

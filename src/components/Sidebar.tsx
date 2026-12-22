@@ -46,6 +46,7 @@ import {
 import type {
   ChannelKind,
   FocusModeSettings,
+  LiveTeamCallDoc,
   Workspace,
   WorkspaceChannel,
   WorkspaceInvite,
@@ -143,6 +144,8 @@ interface SidebarProps {
   ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onOpenTeamHub?: (team: WorkspaceTeam) => void;
   onStartTeamCall?: (team: WorkspaceTeam, mode: 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN') => void;
+  activeTeamCalls?: LiveTeamCallDoc[];
+  onJoinTeamCall?: (call: LiveTeamCallDoc) => void;
   onSendInvite: (
     channel: 'link' | 'email' | 'phone',
     target: string,
@@ -215,6 +218,8 @@ export function Sidebar({
   onChangeMemberRole,
   onOpenTeamHub,
   onStartTeamCall,
+  activeTeamCalls = [],
+  onJoinTeamCall,
   onSendInvite,
   incomingTeamInvites = [],
   onRespondTeamInvite,
@@ -512,10 +517,14 @@ export function Sidebar({
           >
             <Building2 className="w-3.5 h-3.5 shrink-0" />
             <span>Teams</span>
-            {incomingTeamInvites.length > 0 && (
-              <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                {incomingTeamInvites.length}
-              </span>
+            {activeTeamCalls.length > 0 ? (
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" title={`${activeTeamCalls.length} live team call`} />
+            ) : (
+              incomingTeamInvites.length > 0 && (
+                <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                  {incomingTeamInvites.length}
+                </span>
+              )
             )}
           </button>
 
@@ -605,6 +614,8 @@ export function Sidebar({
             onChangeMemberRole={onChangeMemberRole}
             onOpenTeamHub={onOpenTeamHub}
             onStartTeamCall={onStartTeamCall}
+            activeTeamCalls={activeTeamCalls}
+            onJoinTeamCall={onJoinTeamCall}
             onSendInvite={onSendInvite}
             incomingTeamInvites={incomingTeamInvites}
             onRespondTeamInvite={onRespondTeamInvite}
@@ -765,6 +776,7 @@ export function Sidebar({
                     const linkedCh = isActiveWs
                       ? channels.find((c) => c.teamId === team.id) || channels[0] || null
                       : null;
+                    const liveCall = activeTeamCalls.find((c) => c.teamId === team.id);
                     return (
                       <button
                         key={`${ws.id}__${team.id}`}
@@ -779,20 +791,34 @@ export function Sidebar({
                         }}
                         className="w-full px-4 py-2.5 flex items-center gap-3 text-left hover:bg-slate-50 transition-colors cursor-pointer min-h-[54px]"
                       >
-                        <span className="w-9 h-9 rounded-xl bg-[#0E4DA4]/10 text-[#0E4DA4] inline-flex items-center justify-center shrink-0">
+                        <span
+                          className={`w-9 h-9 rounded-xl inline-flex items-center justify-center shrink-0 ${
+                            liveCall
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-[#0E4DA4]/10 text-[#0E4DA4]'
+                          }`}
+                        >
                           <Users className="w-4 h-4" />
                         </span>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-display text-sm font-semibold text-slate-900 truncate">
-                              {team.name}
+                            <span className="font-display text-sm font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                              <span className="truncate">{team.name}</span>
+                              {liveCall && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold shrink-0">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                  LIVE
+                                </span>
+                              )}
                             </span>
                             <span className="text-[10px] font-medium text-[#0E4DA4] truncate max-w-[110px]">
                               {ws.name}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                            Team · {team.memberUids.length} member{team.memberUids.length === 1 ? '' : 's'}
+                            {liveCall
+                              ? `${liveCall.initiatorName} started ${liveCall.title}`
+                              : `Team · ${team.memberUids.length} member${team.memberUids.length === 1 ? '' : 's'}`}
                           </p>
                         </div>
                       </button>

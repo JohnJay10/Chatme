@@ -25,6 +25,7 @@ import {
   isMemberAccessActive,
   type ChannelKind,
   type FocusModeSettings,
+  type LiveTeamCallDoc,
   type Workspace,
   type WorkspaceChannel,
   type WorkspaceInvite,
@@ -86,6 +87,8 @@ interface WorkspacesPanelProps {
   ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onOpenTeamHub?: (team: WorkspaceTeam) => void;
   onStartTeamCall?: (team: WorkspaceTeam, mode: 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN') => void;
+  activeTeamCalls?: LiveTeamCallDoc[];
+  onJoinTeamCall?: (call: LiveTeamCallDoc) => void;
   onSendInvite: (
     channel: 'link' | 'email' | 'phone',
     target: string,
@@ -129,6 +132,8 @@ export function WorkspacesPanel({
   onChangeMemberRole,
   onOpenTeamHub,
   onStartTeamCall,
+  activeTeamCalls = [],
+  onJoinTeamCall,
   onSendInvite,
   incomingTeamInvites = [],
   onRespondTeamInvite,
@@ -1227,18 +1232,40 @@ export function WorkspacesPanel({
                           .filter(Boolean);
                         const linkedCh =
                           channels.find((c) => c.teamId === team.id) || channels[0] || null;
+                        const liveCall = activeTeamCalls.find((c) => c.teamId === team.id);
                         return (
                           <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
                               <div className="min-w-0">
-                                <p className="text-xs font-semibold text-slate-800 truncate">
-                                  {team.name} ({effectiveMemberUids.length})
+                                <p className="text-xs font-semibold text-slate-800 truncate flex items-center gap-1.5">
+                                  <span className="truncate">
+                                    {team.name} ({effectiveMemberUids.length})
+                                  </span>
+                                  {liveCall && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold shrink-0">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                      LIVE
+                                    </span>
+                                  )}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
-                                  {names.length > 0 ? names.join(', ') : 'No members assigned'}
+                                  {liveCall
+                                    ? `${liveCall.initiatorName} started ${liveCall.title}`
+                                    : names.length > 0
+                                    ? names.join(', ')
+                                    : 'No members assigned'}
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {liveCall && onJoinTeamCall && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onJoinTeamCall(liveCall)}
+                                    className="h-7 px-2 rounded-md bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 cursor-pointer"
+                                  >
+                                    Join
+                                  </button>
+                                )}
                                 {onOpenTeamHub && (
                                   <button
                                     type="button"
@@ -1349,26 +1376,50 @@ export function WorkspacesPanel({
                         .filter(Boolean);
                       const linkedCh =
                         channels.find((c) => c.teamId === team.id) || channels[0] || null;
+                      const liveCall = activeTeamCalls.find((c) => c.teamId === team.id);
                       return (
                         <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold text-slate-800 truncate">
-                                {team.name} ({effectiveMemberUids.length})
+                              <p className="text-xs font-semibold text-slate-800 truncate flex items-center gap-1.5">
+                                <span className="truncate">
+                                  {team.name} ({effectiveMemberUids.length})
+                                </span>
+                                {liveCall && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold shrink-0">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                    LIVE
+                                  </span>
+                                )}
                               </p>
                               <p className="text-[11px] text-slate-500 truncate">
-                                {names.length > 0 ? names.join(', ') : 'No members assigned'}
+                                {liveCall
+                                  ? `${liveCall.initiatorName} started ${liveCall.title}`
+                                  : names.length > 0
+                                  ? names.join(', ')
+                                  : 'No members assigned'}
                               </p>
                             </div>
-                            {onOpenTeamHub && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenTeamHub(team)}
-                                className="h-7 px-2 rounded-md bg-[#0E4DA4] text-white text-[11px] font-semibold hover:bg-[#093575] shrink-0 cursor-pointer"
-                              >
-                                Open Hub
-                              </button>
-                            )}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {liveCall && onJoinTeamCall && (
+                                <button
+                                  type="button"
+                                  onClick={() => onJoinTeamCall(liveCall)}
+                                  className="h-7 px-2 rounded-md bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 cursor-pointer"
+                                >
+                                  Join
+                                </button>
+                              )}
+                              {onOpenTeamHub && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTeamHub(team)}
+                                  className="h-7 px-2 rounded-md bg-[#0E4DA4] text-white text-[11px] font-semibold hover:bg-[#093575] shrink-0 cursor-pointer"
+                                >
+                                  Open Hub
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-200/70">
                             {linkedCh && (
