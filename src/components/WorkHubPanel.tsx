@@ -107,6 +107,8 @@ interface WorkHubPanelProps {
   }) => void;
   onRsvpMeeting: (meetingId: string, status: RsvpStatus) => void;
   onJoinMeeting?: (meeting: MeetingItem) => void;
+  onStartInstantMeeting?: () => void;
+  onJoinByCode?: (codeOrUrl: string) => { ok: boolean; message?: string };
   onPostMeetingNotesToChannel: (meetingId: string, notes: string, actionItems: string[]) => void;
   onSendScheduledNow: (schedId: string) => void;
   onCancelScheduled: (schedId: string) => void;
@@ -146,6 +148,8 @@ export function WorkHubPanel({
   onCreateMeeting,
   onRsvpMeeting,
   onJoinMeeting,
+  onStartInstantMeeting,
+  onJoinByCode,
   onPostMeetingNotesToChannel,
   onSendScheduledNow,
   onCancelScheduled,
@@ -208,6 +212,8 @@ export function WorkHubPanel({
   const [meetStart, setMeetStart] = useState('');
   const [meetingNotesDraft, setMeetingNotesDraft] = useState<Record<string, string>>({});
   const [meetingActionsDraft, setMeetingActionsDraft] = useState<Record<string, string>>({});
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
 
   // Reminders & Group Call state
   const [reminderCondition, setReminderCondition] = useState('');
@@ -985,6 +991,69 @@ export function WorkHubPanel({
         {/* MEETINGS */}
         {activeSubTab === 'meetings' && (
           <div className="max-w-3xl space-y-5">
+            {(onStartInstantMeeting || onJoinByCode) && (
+              <div className="rounded-2xl bg-[#0B1018] text-white p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold tracking-tight">
+                      Video meetings with HD audio, screen share &amp; polls
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Start an instant room or join any meeting by code or invite link.
+                    </p>
+                  </div>
+                  {onStartInstantMeeting && (
+                    <button
+                      type="button"
+                      onClick={onStartInstantMeeting}
+                      className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                    >
+                      <Video className="w-4 h-4" />
+                      Start Instant Meeting
+                    </button>
+                  )}
+                </div>
+                {onJoinByCode && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = joinCodeInput.trim();
+                      if (!val) return;
+                      const res = onJoinByCode(val);
+                      if (res.ok) {
+                        setJoinCodeInput('');
+                        setJoinCodeError(null);
+                      } else {
+                        setJoinCodeError(res.message || 'No active or scheduled meeting matched that code.');
+                      }
+                    }}
+                    className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={joinCodeInput}
+                      onChange={(e) => {
+                        setJoinCodeInput(e.target.value);
+                        if (joinCodeError) setJoinCodeError(null);
+                      }}
+                      placeholder="Enter meeting code (e.g. abc-123-xyz) or paste invite link"
+                      className="flex-1 h-10 px-3.5 rounded-xl bg-[#131A26] border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!joinCodeInput.trim()}
+                      className="h-10 px-4 rounded-xl bg-[#1C2536] hover:bg-[#253147] disabled:opacity-45 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      Join with Code
+                    </button>
+                  </form>
+                )}
+                {joinCodeError && (
+                  <p className="text-xs text-amber-300">{joinCodeError}</p>
+                )}
+              </div>
+            )}
+
             <form onSubmit={handleMeetingSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
               <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-[#0E4DA4]" />

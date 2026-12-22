@@ -11,6 +11,7 @@ import {
   type Auth,
   type AuthProvider,
 } from 'firebase/auth';
+import { setGoogleAccessToken } from './workspaceConnectors';
 
 export function isNativeMobileApp(): boolean {
   try {
@@ -74,10 +75,18 @@ export function registerNativeBackButton(onBackPressed: () => boolean): () => vo
   };
 }
 
+export function isEmbeddedIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export async function signInWithGoogleNativeOrWeb(
   auth: Auth,
   googleProvider: AuthProvider,
-): Promise<void> {
+): Promise<string | null> {
   if (isNativeMobileApp()) {
     let result;
     try {
@@ -103,24 +112,63 @@ export async function signInWithGoogleNativeOrWeb(
     if (!idToken) {
       throw new Error('Google Sign-In did not return an ID token.');
     }
-    const credential = GoogleAuthProvider.credential(idToken);
+    const nativeAccessToken = result.credential?.accessToken || null;
+    if (nativeAccessToken) {
+      setGoogleAccessToken(nativeAccessToken);
+    }
+    const credential = GoogleAuthProvider.credential(idToken, nativeAccessToken || undefined);
     await signInWithCredential(auth, credential);
-    return;
+    return nativeAccessToken;
   }
 
   try {
-    await signInWithPopup(auth, googleProvider);
+    const userCred = await signInWithPopup(auth, googleProvider);
+    const oauthCred = GoogleAuthProvider.credentialFromResult(userCred);
+    const accessToken = oauthCred?.accessToken || null;
+    if (accessToken) {
+      setGoogleAccessToken(accessToken);
+    }
+    return accessToken;
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
     if (
       code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
     ) {
-      await signInWithRedirect(auth, googleProvider);
-      return;
+      // Google blocks X-Frame-Options inside embedded iframes, so only redirect top-level windows
+      if (!isEmbeddedIframe()) {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      }
     }
     throw err;
   }
+}
+
+export async function connectGoogleWorkspaceWithPopup(
+  auth: Auth,
+  workspaceProvider: AuthProvider,
+): Promise<string | null> {
+  if (isNativeMobileApp()) {
+    const result = await FirebaseAuthentication.signInWithGoogle({
+      useCredentialManager: false,
+      scopes: [
+        'https://www.googleapis.com/auth/calendar.events',
+        'https://www.googleapis.com/auth/drive.file',
+      ],
+    });
+    const token = result.credential?.accessToken || null;
+    if (token) setGoogleAccessToken(token);
+    return token;
+  }
+  const userCred = await signInWithPopup(auth, workspaceProvider);
+  const oauthCred = GoogleAuthProvider.credentialFromResult(userCred);
+  const accessToken = oauthCred?.accessToken || null;
+  if (accessToken) {
+    setGoogleAccessToken(accessToken);
+  }
+  return accessToken;
 }
 
 export async function signOutNativeIfNeeded(): Promise<void> {

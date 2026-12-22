@@ -1087,17 +1087,70 @@ export interface MeetingReaction {
   createdAt: string;
 }
 
+export type VirtualBackgroundId =
+  | 'none'
+  | 'blur_soft'
+  | 'blur_strong'
+  | 'studio_blue'
+  | 'studio_slate'
+  | 'studio_warm';
+
+export interface MeetingPollOption {
+  id: string;
+  label: string;
+  voterUids: string[];
+}
+
+export interface MeetingPoll {
+  id: string;
+  callId: string;
+  question: string;
+  options: MeetingPollOption[];
+  closed: boolean;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface MeetingQuestion {
+  id: string;
+  callId: string;
+  authorUid: string;
+  authorName: string;
+  text: string;
+  upvoteUids: string[];
+  answered: boolean;
+  createdAt: string;
+}
+
+export interface BreakoutRoom {
+  id: string;
+  name: string;
+  participantUids: string[];
+}
+
 export interface MeetingRoomLiveState {
   chat: MeetingChatMessage[];
   raisedHandUids: string[];
   reactions: MeetingReaction[];
+  polls: MeetingPoll[];
+  questions: MeetingQuestion[];
+  breakoutRooms: BreakoutRoom[];
+  breakoutsOpen: boolean;
+  breakoutBroadcast: string;
   locked: boolean;
   waitingRoomEnabled: boolean;
+  allowScreenShare: boolean;
+  allowChat: boolean;
+  spotlightUid: string | null;
   waitingUids: string[];
   admittedUids: string[];
   removedUids: string[];
   coHostUids: string[];
   muteAllSeq: number;
+  forceMuteTargets: Record<string, number>;
+  askUnmuteTargets: Record<string, number>;
+  lowerAllHandsSeq: number;
   notes: string;
   actionItems: string[];
   updatedAt: string;
@@ -1108,17 +1161,105 @@ export function createEmptyMeetingRoomState(): MeetingRoomLiveState {
     chat: [],
     raisedHandUids: [],
     reactions: [],
+    polls: [],
+    questions: [],
+    breakoutRooms: [],
+    breakoutsOpen: false,
+    breakoutBroadcast: '',
     locked: false,
     waitingRoomEnabled: false,
+    allowScreenShare: true,
+    allowChat: true,
+    spotlightUid: null,
     waitingUids: [],
     admittedUids: [],
     removedUids: [],
     coHostUids: [],
     muteAllSeq: 0,
+    forceMuteTargets: {},
+    askUnmuteTargets: {},
+    lowerAllHandsSeq: 0,
     notes: '',
     actionItems: [],
     updatedAt: '',
   };
+}
+
+export function toggleMeetingPollVote(
+  poll: MeetingPoll,
+  optionId: string,
+  voterUid: string,
+): MeetingPoll {
+  if (poll.closed || !voterUid) return poll;
+  const alreadySelected = poll.options.some(
+    (opt) => opt.id === optionId && opt.voterUids.includes(voterUid),
+  );
+  return {
+    ...poll,
+    options: poll.options.map((opt) => {
+      const without = opt.voterUids.filter((u) => u !== voterUid);
+      if (opt.id === optionId && !alreadySelected) {
+        return { ...opt, voterUids: [...without, voterUid] };
+      }
+      return { ...opt, voterUids: without };
+    }),
+  };
+}
+
+export function autoAssignBreakoutRooms(
+  participantUids: string[],
+  roomCount: number,
+  prefix = 'Room',
+): BreakoutRoom[] {
+  const safeCount = Math.max(1, Math.min(8, Math.floor(roomCount)));
+  const unique = Array.from(new Set(participantUids.filter(Boolean)));
+  const rooms: BreakoutRoom[] = Array.from({ length: safeCount }, (_, idx) => ({
+    id: `br_${idx + 1}`,
+    name: `${prefix} ${idx + 1}`,
+    participantUids: [],
+  }));
+  unique.forEach((uid, idx) => {
+    rooms[idx % safeCount].participantUids.push(uid);
+  });
+  return rooms;
+}
+
+export function resolveMeetingOrCallByCode<T extends { id: string }>(
+  input: string,
+  meetings: MeetingItem[],
+  activeCalls: Array<T & { meetingId?: string; status: string }>,
+): { meeting?: MeetingItem; call?: T & { meetingId?: string; status: string } } {
+  const trimmed = input.trim();
+  if (!trimmed) return {};
+
+  // Support pasting a full invite URL like https://.../?meeting=xyz
+  let token = trimmed;
+  try {
+    if (trimmed.includes('meeting=')) {
+      const url = new URL(trimmed.startsWith('http') ? trimmed : `https://local/?${trimmed.replace(/^\?/, '')}`);
+      const q = url.searchParams.get('meeting');
+      if (q) token = q.trim();
+    }
+  } catch {
+    // Keep trimmed token
+  }
+
+  const normalizedCode = token.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const matchCode = (rawId: string) =>
+    formatMeetingCode(rawId).replace(/[^a-z0-9]/g, '') === normalizedCode;
+
+  const call = activeCalls.find(
+    (c) =>
+      c.status === 'ACTIVE' &&
+      (c.id === token ||
+        c.meetingId === token ||
+        (normalizedCode.length >= 6 &&
+          (matchCode(c.id) || (c.meetingId ? matchCode(c.meetingId) : false)))),
+  );
+  const meeting = meetings.find(
+    (m) => m.id === token || (normalizedCode.length >= 6 && matchCode(m.id)),
+  );
+  return { meeting, call };
 }
 
 export function formatMeetingDuration(totalSec: number): string {
@@ -1224,7 +1365,15 @@ export type TeamLiveEventPayload =
       callId: string;
       locked?: boolean;
       waitingRoomEnabled?: boolean;
+      allowScreenShare?: boolean;
+      allowChat?: boolean;
+      spotlightUid?: string | null;
       muteAllSeq?: number;
+      forceMuteUid?: string;
+      forceMuteSeq?: number;
+      askUnmuteUid?: string;
+      askUnmuteSeq?: number;
+      lowerAllHandsSeq?: number;
       waitingAddUid?: string;
       admitUid?: string;
       admitAll?: boolean;
@@ -1233,6 +1382,20 @@ export type TeamLiveEventPayload =
       coHostGranted?: boolean;
       notes?: string;
       actionItems?: string[];
+      updatedAt: string;
+    }
+  | { kind: 'meeting_poll'; callId: string; poll: MeetingPoll }
+  | { kind: 'meeting_poll_vote'; callId: string; pollId: string; optionId: string; voterUid: string }
+  | { kind: 'meeting_poll_close'; callId: string; pollId: string }
+  | { kind: 'meeting_qa'; callId: string; question: MeetingQuestion }
+  | { kind: 'meeting_qa_upvote'; callId: string; questionId: string; uid: string }
+  | { kind: 'meeting_qa_answer'; callId: string; questionId: string; answered: boolean }
+  | {
+      kind: 'meeting_breakout';
+      callId: string;
+      rooms: BreakoutRoom[];
+      open: boolean;
+      broadcast?: string;
       updatedAt: string;
     }
   | { kind: 'task'; task: WorkspaceTask }
@@ -1356,6 +1519,44 @@ export function parseTeamLiveEvent(body: string): TeamLiveEventPayload | null {
           : null;
       case 'meeting_control':
         return typeof parsed.callId === 'string' ? parsed : null;
+      case 'meeting_poll':
+        return typeof parsed.callId === 'string' && parsed.poll && typeof parsed.poll.id === 'string'
+          ? parsed
+          : null;
+      case 'meeting_poll_vote':
+        return typeof parsed.callId === 'string' &&
+          typeof parsed.pollId === 'string' &&
+          typeof parsed.optionId === 'string' &&
+          typeof parsed.voterUid === 'string'
+          ? parsed
+          : null;
+      case 'meeting_poll_close':
+        return typeof parsed.callId === 'string' && typeof parsed.pollId === 'string' ? parsed : null;
+      case 'meeting_qa':
+        return typeof parsed.callId === 'string' &&
+          parsed.question &&
+          typeof parsed.question.id === 'string' &&
+          typeof parsed.question.text === 'string'
+          ? parsed
+          : null;
+      case 'meeting_qa_upvote':
+        return typeof parsed.callId === 'string' &&
+          typeof parsed.questionId === 'string' &&
+          typeof parsed.uid === 'string'
+          ? parsed
+          : null;
+      case 'meeting_qa_answer':
+        return typeof parsed.callId === 'string' &&
+          typeof parsed.questionId === 'string' &&
+          typeof parsed.answered === 'boolean'
+          ? parsed
+          : null;
+      case 'meeting_breakout':
+        return typeof parsed.callId === 'string' &&
+          Array.isArray(parsed.rooms) &&
+          typeof parsed.open === 'boolean'
+          ? parsed
+          : null;
       case 'task':
         return parsed.task &&
           typeof parsed.task.id === 'string' &&
@@ -1580,8 +1781,33 @@ export function foldTeamLiveEvents(
         if (typeof ev.waitingRoomEnabled === 'boolean') {
           room.waitingRoomEnabled = ev.waitingRoomEnabled;
         }
+        if (typeof ev.allowScreenShare === 'boolean') {
+          room.allowScreenShare = ev.allowScreenShare;
+        }
+        if (typeof ev.allowChat === 'boolean') {
+          room.allowChat = ev.allowChat;
+        }
+        if (ev.spotlightUid === null || typeof ev.spotlightUid === 'string') {
+          room.spotlightUid = ev.spotlightUid;
+        }
         if (typeof ev.muteAllSeq === 'number' && ev.muteAllSeq > room.muteAllSeq) {
           room.muteAllSeq = ev.muteAllSeq;
+        }
+        if (ev.forceMuteUid && typeof ev.forceMuteSeq === 'number') {
+          const prevSeq = room.forceMuteTargets[ev.forceMuteUid] || 0;
+          if (ev.forceMuteSeq > prevSeq) {
+            room.forceMuteTargets = { ...room.forceMuteTargets, [ev.forceMuteUid]: ev.forceMuteSeq };
+          }
+        }
+        if (ev.askUnmuteUid && typeof ev.askUnmuteSeq === 'number') {
+          const prevSeq = room.askUnmuteTargets[ev.askUnmuteUid] || 0;
+          if (ev.askUnmuteSeq > prevSeq) {
+            room.askUnmuteTargets = { ...room.askUnmuteTargets, [ev.askUnmuteUid]: ev.askUnmuteSeq };
+          }
+        }
+        if (typeof ev.lowerAllHandsSeq === 'number' && ev.lowerAllHandsSeq > room.lowerAllHandsSeq) {
+          room.lowerAllHandsSeq = ev.lowerAllHandsSeq;
+          room.raisedHandUids = [];
         }
         if (ev.waitingAddUid && !room.admittedUids.includes(ev.waitingAddUid)) {
           room.waitingUids = Array.from(new Set([...room.waitingUids, ev.waitingAddUid]));
@@ -1608,6 +1834,66 @@ export function foldTeamLiveEvents(
         }
         if (typeof ev.notes === 'string') room.notes = ev.notes;
         if (Array.isArray(ev.actionItems)) room.actionItems = ev.actionItems;
+        room.updatedAt = ev.updatedAt || item.createdAt;
+        break;
+      }
+      case 'meeting_poll': {
+        const room = getRoom(ev.callId);
+        room.polls = upsertById(room.polls, { ...ev.poll, createdAt: ev.poll.createdAt || item.createdAt }, 30);
+        room.updatedAt = ev.poll.createdAt || item.createdAt;
+        break;
+      }
+      case 'meeting_poll_vote': {
+        const room = getRoom(ev.callId);
+        room.polls = room.polls.map((p) =>
+          p.id === ev.pollId ? toggleMeetingPollVote(p, ev.optionId, ev.voterUid) : p,
+        );
+        room.updatedAt = item.createdAt;
+        break;
+      }
+      case 'meeting_poll_close': {
+        const room = getRoom(ev.callId);
+        room.polls = room.polls.map((p) => (p.id === ev.pollId ? { ...p, closed: true } : p));
+        room.updatedAt = item.createdAt;
+        break;
+      }
+      case 'meeting_qa': {
+        const room = getRoom(ev.callId);
+        room.questions = upsertById(
+          room.questions,
+          { ...ev.question, createdAt: ev.question.createdAt || item.createdAt },
+          80,
+        );
+        room.updatedAt = ev.question.createdAt || item.createdAt;
+        break;
+      }
+      case 'meeting_qa_upvote': {
+        const room = getRoom(ev.callId);
+        room.questions = room.questions.map((q) => {
+          if (q.id !== ev.questionId) return q;
+          const set = new Set(q.upvoteUids);
+          if (set.has(ev.uid)) set.delete(ev.uid);
+          else set.add(ev.uid);
+          return { ...q, upvoteUids: Array.from(set) };
+        });
+        room.updatedAt = item.createdAt;
+        break;
+      }
+      case 'meeting_qa_answer': {
+        const room = getRoom(ev.callId);
+        room.questions = room.questions.map((q) =>
+          q.id === ev.questionId ? { ...q, answered: ev.answered } : q,
+        );
+        room.updatedAt = item.createdAt;
+        break;
+      }
+      case 'meeting_breakout': {
+        const room = getRoom(ev.callId);
+        room.breakoutRooms = ev.rooms;
+        room.breakoutsOpen = ev.open;
+        if (typeof ev.broadcast === 'string') {
+          room.breakoutBroadcast = ev.broadcast;
+        }
         room.updatedAt = ev.updatedAt || item.createdAt;
         break;
       }

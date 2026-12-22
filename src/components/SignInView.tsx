@@ -70,7 +70,7 @@ export function SignInView({
     direction === 'next' ? 'animate-chatme-slide-next' : 'animate-chatme-slide-prev';
 
   return (
-    <div className="min-h-dvh lg:min-h-dvh h-dvh lg:h-auto bg-[#F5F8FC] flex flex-col overflow-hidden lg:overflow-visible">
+    <div className="min-h-dvh bg-[#F5F8FC] flex flex-col overflow-y-auto">
       {/* App Header Bar */}
       <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2.5 sm:py-4 flex items-center justify-between gap-4 shrink-0 bg-white lg:bg-transparent border-b border-slate-100 lg:border-none">
         <ChatMeLogo size={36} />

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
+  FlipHorizontal2,
   Lock,
   Mic,
   MicOff,
@@ -10,9 +11,62 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import type { VirtualBackgroundId } from '../lib/enterpriseLogic';
+
+export const VIRTUAL_BG_OPTIONS: Array<{
+  id: VirtualBackgroundId;
+  label: string;
+  swatchClass: string;
+  videoFilterClass: string;
+  overlayClass: string;
+}> = [
+  {
+    id: 'none',
+    label: 'None',
+    swatchClass: 'bg-slate-800 border-slate-600',
+    videoFilterClass: '',
+    overlayClass: '',
+  },
+  {
+    id: 'blur_soft',
+    label: 'Soft Blur',
+    swatchClass: 'bg-slate-600/80 border-slate-400',
+    videoFilterClass: 'blur-[2.5px] brightness-95 saturate-110',
+    overlayClass: 'bg-slate-900/15',
+  },
+  {
+    id: 'blur_strong',
+    label: 'Privacy Blur',
+    swatchClass: 'bg-slate-500 border-slate-300',
+    videoFilterClass: 'blur-[8px] brightness-90 saturate-75',
+    overlayClass: 'bg-slate-950/25',
+  },
+  {
+    id: 'studio_blue',
+    label: 'BiroBlue',
+    swatchClass: 'bg-gradient-to-br from-blue-600 to-indigo-950 border-blue-400',
+    videoFilterClass: 'contrast-105 saturate-110',
+    overlayClass: 'ring-2 ring-inset ring-blue-400/50 shadow-[inset_0_0_90px_rgba(37,99,235,0.45)]',
+  },
+  {
+    id: 'studio_slate',
+    label: 'Slate',
+    swatchClass: 'bg-gradient-to-br from-slate-700 to-slate-950 border-slate-400',
+    videoFilterClass: 'grayscale-[25%] contrast-110 brightness-95',
+    overlayClass: 'ring-2 ring-inset ring-slate-400/40 shadow-[inset_0_0_90px_rgba(15,23,42,0.65)]',
+  },
+  {
+    id: 'studio_warm',
+    label: 'Warm Glow',
+    swatchClass: 'bg-gradient-to-br from-amber-500/80 to-stone-900 border-amber-300',
+    videoFilterClass: 'sepia-[18%] brightness-105 contrast-105',
+    overlayClass: 'ring-2 ring-inset ring-amber-300/35 shadow-[inset_0_0_90px_rgba(217,119,6,0.32)]',
+  },
+];
 
 interface MeetingLobbyViewProps {
   title: string;
@@ -25,21 +79,27 @@ interface MeetingLobbyViewProps {
   mediaError: string | null;
   muted: boolean;
   videoOff: boolean;
-  blurEnabled: boolean;
+  virtualBg: VirtualBackgroundId;
+  mirrorVideo: boolean;
   audioLevel: number;
   audioDevices: MediaDeviceInfo[];
   videoDevices: MediaDeviceInfo[];
+  outputDevices: MediaDeviceInfo[];
   selectedAudioId: string;
   selectedVideoId: string;
+  selectedOutputId: string;
   isLocked: boolean;
   requiresApproval: boolean;
   waitingForAdmission: boolean;
   onToggleMute: () => void;
   onToggleVideo: () => void;
-  onToggleBlur: () => void;
+  onSelectVirtualBg: (bg: VirtualBackgroundId) => void;
+  onToggleMirror: () => void;
   onSelectAudioDevice: (id: string) => void;
   onSelectVideoDevice: (id: string) => void;
+  onSelectOutputDevice: (id: string) => void;
   onJoinNow: () => void;
+  onJoinAudioOnly: () => void;
   onCancel: () => void;
 }
 
@@ -54,24 +114,32 @@ export function MeetingLobbyView({
   mediaError,
   muted,
   videoOff,
-  blurEnabled,
+  virtualBg,
+  mirrorVideo,
   audioLevel,
   audioDevices,
   videoDevices,
+  outputDevices,
   selectedAudioId,
   selectedVideoId,
+  selectedOutputId,
   isLocked,
   requiresApproval,
   waitingForAdmission,
   onToggleMute,
   onToggleVideo,
-  onToggleBlur,
+  onSelectVirtualBg,
+  onToggleMirror,
   onSelectAudioDevice,
   onSelectVideoDevice,
+  onSelectOutputDevice,
   onJoinNow,
+  onJoinAudioOnly,
   onCancel,
 }: MeetingLobbyViewProps) {
   const [copied, setCopied] = useState(false);
+  const [showBgPicker, setShowBgPicker] = useState(false);
+  const [testingSpeaker, setTestingSpeaker] = useState(false);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -93,6 +161,37 @@ export function MeetingLobbyView({
     }
   };
 
+  const handleTestSpeaker = async () => {
+    setTestingSpeaker(true);
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.16);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.44);
+        setTimeout(() => {
+          void ctx.close().catch(() => undefined);
+        }, 550);
+      }
+    } catch {
+      // Ignore audio test error
+    } finally {
+      setTimeout(() => setTestingSpeaker(false), 650);
+    }
+  };
+
+  const activeBg = VIRTUAL_BG_OPTIONS.find((b) => b.id === virtualBg) || VIRTUAL_BG_OPTIONS[0];
   const hasVideoTrack = Boolean(
     previewStream && previewStream.getVideoTracks().some((t) => t.readyState === 'live') && !videoOff,
   );
@@ -113,7 +212,9 @@ export function MeetingLobbyView({
           <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
             ·
           </span>
-          <span className="text-xs text-slate-400 truncate hidden sm:inline">{meetingCode}</span>
+          <span className="text-xs text-slate-400 truncate hidden sm:inline font-mono">
+            {meetingCode}
+          </span>
         </div>
         <button
           type="button"
@@ -132,15 +233,20 @@ export function MeetingLobbyView({
           <div className="lg:col-span-7 space-y-3">
             <div className="relative aspect-video w-full rounded-2xl bg-[#131A26] border border-slate-800 overflow-hidden flex items-center justify-center">
               {hasVideoTrack ? (
-                <video
-                  ref={setVideoEl}
-                  autoPlay
-                  playsInline
-                  muted
-                  className={`w-full h-full object-cover scale-x-[-1] transition-[filter] duration-200 ${
-                    blurEnabled ? 'blur-[2px] brightness-95' : ''
-                  }`}
-                />
+                <>
+                  <video
+                    ref={setVideoEl}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`w-full h-full object-cover transition-[filter] duration-200 ${
+                      mirrorVideo ? 'scale-x-[-1]' : ''
+                    } ${activeBg.videoFilterClass}`}
+                  />
+                  {activeBg.overlayClass && (
+                    <div className={`pointer-events-none absolute inset-0 ${activeBg.overlayClass}`} />
+                  )}
+                </>
               ) : (
                 <div className="flex flex-col items-center gap-3 text-center px-6">
                   <Avatar name={currentUserName} size="lg" />
@@ -151,16 +257,13 @@ export function MeetingLobbyView({
               )}
 
               {/* Bottom scrim & name + controls */}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent pt-10 pb-4 px-4 flex flex-col gap-3">
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent pt-10 pb-4 px-4 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-white truncate">
                     {currentUserName}
                   </span>
                   {!muted && (
-                    <div
-                      aria-label="Microphone level"
-                      className="flex items-end gap-0.5 h-3.5"
-                    >
+                    <div aria-label="Microphone level" className="flex items-end gap-0.5 h-3.5">
                       {[0.18, 0.35, 0.55, 0.78].map((threshold, idx) => (
                         <span
                           key={idx}
@@ -174,7 +277,7 @@ export function MeetingLobbyView({
                   )}
                 </div>
 
-                <div className="flex items-center justify-center gap-3">
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
                   <button
                     type="button"
                     onClick={onToggleMute}
@@ -203,24 +306,60 @@ export function MeetingLobbyView({
 
                   <button
                     type="button"
-                    onClick={onToggleBlur}
-                    aria-label={blurEnabled ? 'Disable soft focus' : 'Enable soft focus'}
-                    title={blurEnabled ? 'Soft focus on' : 'Soft focus off'}
+                    onClick={() => setShowBgPicker((v) => !v)}
+                    aria-label="Choose background effect"
                     className={`h-11 px-3.5 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors border ${
-                      blurEnabled
+                      virtualBg !== 'none' || showBgPicker
                         ? 'bg-blue-600 border-blue-400 text-white'
                         : 'bg-slate-900/80 hover:bg-slate-800 text-slate-100 border-white/20'
                     }`}
                   >
                     <Sparkles className="w-4 h-4" />
-                    <span className="hidden sm:inline">Soft focus</span>
+                    <span className="hidden sm:inline">Effects</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleMirror}
+                    aria-label={mirrorVideo ? 'Disable mirror preview' : 'Mirror camera preview'}
+                    title="Mirror camera"
+                    className={`h-11 w-11 rounded-full inline-flex items-center justify-center cursor-pointer transition-colors border ${
+                      mirrorVideo
+                        ? 'bg-slate-800 border-white/30 text-white'
+                        : 'bg-slate-900/80 hover:bg-slate-800 text-slate-300 border-white/20'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             </div>
 
+            {showBgPicker && (
+              <div className="p-2.5 rounded-xl bg-[#131A26] border border-slate-800 flex items-center gap-2 overflow-x-auto">
+                {VIRTUAL_BG_OPTIONS.map((opt) => {
+                  const active = opt.id === virtualBg;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onSelectVirtualBg(opt.id)}
+                      className={`shrink-0 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        active
+                          ? 'border-blue-400 bg-blue-500/20 text-white'
+                          : 'border-slate-700 bg-[#0B1018] text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className={`w-3.5 h-3.5 rounded-full border ${opt.swatchClass}`} />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Device selectors */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <select
                 aria-label="Select microphone"
                 value={selectedAudioId}
@@ -228,7 +367,7 @@ export function MeetingLobbyView({
                 className="h-9 px-3 rounded-lg bg-[#131A26] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
               >
                 {audioDevices.length === 0 ? (
-                  <option value="">Default microphone</option>
+                  <option value="">Default mic</option>
                 ) : (
                   audioDevices.map((d, idx) => (
                     <option key={d.deviceId || idx} value={d.deviceId}>
@@ -254,6 +393,38 @@ export function MeetingLobbyView({
                   ))
                 )}
               </select>
+
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Select speaker"
+                  value={selectedOutputId}
+                  onChange={(e) => onSelectOutputDevice(e.target.value)}
+                  className="flex-1 min-w-0 h-9 px-2.5 rounded-lg bg-[#131A26] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-blue-500"
+                >
+                  {outputDevices.length === 0 ? (
+                    <option value="">Default speaker</option>
+                  ) : (
+                    outputDevices.map((d, idx) => (
+                      <option key={d.deviceId || idx} value={d.deviceId}>
+                        {d.label || `Speaker ${idx + 1}`}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleTestSpeaker()}
+                  aria-label="Test speaker sound"
+                  title="Test speaker"
+                  className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                    testingSpeaker
+                      ? 'bg-emerald-600/25 border-emerald-500 text-emerald-300'
+                      : 'bg-[#131A26] border-slate-800 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -269,7 +440,7 @@ export function MeetingLobbyView({
                 <Users className="w-3.5 h-3.5 text-slate-500" />
                 {participantCount} participant{participantCount === 1 ? '' : 's'} invited
                 <span aria-hidden="true">·</span>
-                <span>{meetingCode}</span>
+                <span className="font-mono">{meetingCode}</span>
               </p>
             </div>
 
@@ -291,7 +462,7 @@ export function MeetingLobbyView({
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5">
+            <div className="flex flex-col gap-2.5">
               <button
                 type="button"
                 disabled={waitingForAdmission || isLocked}
@@ -301,32 +472,43 @@ export function MeetingLobbyView({
                 {waitingForAdmission
                   ? 'Waiting to be admitted...'
                   : requiresApproval
-                  ? 'Ask to join'
-                  : 'Join now'}
+                    ? 'Ask to join'
+                    : 'Join now'}
               </button>
 
-              <button
-                type="button"
-                onClick={() => void handleCopy()}
-                className="h-11 px-5 rounded-xl bg-[#131A26] hover:bg-[#1C2536] border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-400" />
-                    Invite link copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4 text-slate-400" />
-                    Copy invite link
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={waitingForAdmission || isLocked}
+                  onClick={onJoinAudioOnly}
+                  className="h-10 px-4 rounded-xl bg-[#131A26] hover:bg-[#1C2536] border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <Mic className="w-3.5 h-3.5 text-blue-400" />
+                  Audio only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy()}
+                  className="h-10 px-4 rounded-xl bg-[#131A26] hover:bg-[#1C2536] border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                      Copy invite
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {mediaError && (
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                You can still join with chat, screen share, live notes, and Co-Screen tools even if camera or microphone access is unavailable.
+                You can still join with chat, screen share, polls, Q&amp;A, and live notes even if camera or microphone access is unavailable.
               </p>
             )}
           </div>

@@ -527,6 +527,19 @@ service cloud.firestore {
         && (!('endedAt' in data) || data.endedAt is timestamp);
     }
 
+    function isValidTeamCallSignal(data, workspaceId, callId, signalId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'callId', 'fromUid', 'toUid', 'type', 'payload', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'callId', 'fromUid', 'toUid', 'type', 'payload', 'createdAt'])
+        && data.id == signalId
+        && data.workspaceId == workspaceId
+        && data.callId == callId
+        && isValidId(data.fromUid)
+        && (data.toUid == 'all' || isValidId(data.toUid))
+        && data.type in ['offer', 'answer', 'candidate', 'media_state', 'bye']
+        && data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 24000
+        && data.createdAt is timestamp;
+    }
+
     function isValidTeamStandup(data, workspaceId, standupId) {
       return data.keys().hasAll(['id', 'workspaceId', 'teamId', 'authorUid', 'authorName', 'status', 'createdAt'])
         && data.keys().hasOnly(['id', 'workspaceId', 'teamId', 'authorUid', 'authorName', 'yesterday', 'today', 'blockers', 'status', 'createdAt'])
@@ -1357,6 +1370,28 @@ service cloud.firestore {
           && incoming().initiatorUid == existing().initiatorUid
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['activeParticipantUids', 'status', 'coControlGranted', 'strokesJson', 'pinsJson', 'endedAt', 'updatedAt']);
+
+        match /signals/{signalId} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(callId)
+            && isWorkspaceActiveMember(workspaceId)
+            && (resource.data.toUid == request.auth.uid || resource.data.toUid == 'all');
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(callId)
+            && isValidId(signalId)
+            && isValidTeamCallSignal(incoming(), workspaceId, callId, signalId)
+            && isWorkspaceActiveMember(workspaceId)
+            && incoming().fromUid == request.auth.uid
+            && incoming().createdAt == request.time;
+          allow update: if false;
+          allow delete: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(callId)
+            && isWorkspaceActiveMember(workspaceId)
+            && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+        }
       }
 
       match /teamStandups/{standupId} {
