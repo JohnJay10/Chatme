@@ -9,9 +9,12 @@ import {
   buildNdpaExportPayload,
   buildWorkspaceMemberRecord,
   canDeleteMessageUnderCompliance,
+  canMemberAssignRole,
+  canMemberManageAdmins,
   canMemberManageWorkspace,
   canMemberPostInChannel,
   computeDisappearingExpiryIso,
+  computeTeamProgress,
   countThreadRepliesByParent,
   evaluateFocusRouting,
   generateScopedApiKeyMaterial,
@@ -24,11 +27,14 @@ import {
   parseSlashCommand,
   searchSharedDocuments,
   toggleMemberInTeam,
+  toggleTeamPollVote,
   type ChannelMessage,
   type FocusModeSettings,
+  type TeamPoll,
   type Workspace,
   type WorkspaceChannel,
   type WorkspaceMember,
+  type WorkspaceTask,
 } from './enterpriseLogic';
 import { buildEmptyEnterpriseState } from './enterpriseSeed';
 import {
@@ -361,5 +367,156 @@ test('custom workspace department, team, team member toggle, and person record b
   assert.equal(member.role, 'guest');
   assert.equal(member.phone, '+2348011112222');
   assert.equal(member.expiresAt, '2026-05-06T00:00:00.000Z');
+});
+
+test('owner-only admin management and role assignment guardrails', () => {
+  const ws: Workspace = {
+    id: 'ws_gov',
+    name: 'Governance HQ',
+    description: '',
+    ownerUid: 'u_owner',
+    departments: [],
+    teams: [],
+    retentionDays: 365,
+    legalHold: false,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const owner: WorkspaceMember = {
+    uid: 'u_owner',
+    displayName: 'Creator',
+    email: 'owner@hq.com',
+    role: 'owner',
+    joinedAt: '2026-01-01T00:00:00Z',
+    status: 'active',
+  };
+  const admin: WorkspaceMember = { ...owner, uid: 'u_admin', displayName: 'Admin', role: 'admin' };
+  const admin2: WorkspaceMember = { ...owner, uid: 'u_admin2', displayName: 'Admin 2', role: 'admin' };
+  const mod: WorkspaceMember = { ...owner, uid: 'u_mod', displayName: 'Mod', role: 'moderator' };
+  const member: WorkspaceMember = { ...owner, uid: 'u_mem', displayName: 'Member', role: 'member' };
+
+  assert.equal(canMemberManageAdmins(owner, ws), true);
+  assert.equal(canMemberManageAdmins(admin, ws), false);
+  assert.equal(canMemberManageAdmins(mod, ws), false);
+
+  // Owner can promote member to admin and demote admin to member, never overwrite owner
+  assert.equal(canMemberAssignRole(owner, ws, member, 'admin'), true);
+  assert.equal(canMemberAssignRole(owner, ws, admin, 'member'), true);
+  assert.equal(canMemberAssignRole(owner, ws, member, 'owner'), false);
+  assert.equal(canMemberAssignRole(owner, ws, owner, 'admin'), false);
+
+  // Promoted admin can manage member/mod/guest, never promote/demote admins
+  assert.equal(canMemberAssignRole(admin, ws, member, 'moderator'), true);
+  assert.equal(canMemberAssignRole(admin, ws, member, 'admin'), false);
+  assert.equal(canMemberAssignRole(admin, ws, admin2, 'member'), false);
+  assert.equal(canMemberAssignRole(admin, ws, owner, 'member'), false);
+
+  // Moderator cannot assign roles
+  assert.equal(canMemberAssignRole(mod, ws, member, 'moderator'), false);
+});
+
+test('computeTeamProgress aggregates completion and overdue counts per member', () => {
+  const members: WorkspaceMember[] = [
+    { uid: 'u1', displayName: 'John', email: 'j@e.com', role: 'owner', joinedAt: '2026-01-01T00:00:00Z', status: 'active' },
+    { uid: 'u2', displayName: 'Ada', email: 'a@e.com', role: 'member', joinedAt: '2026-01-01T00:00:00Z', status: 'active' },
+    { uid: 'u3', displayName: 'Outside', email: 'o@e.com', role: 'member', joinedAt: '2026-01-01T00:00:00Z', status: 'active' },
+  ];
+  const tasks: WorkspaceTask[] = [
+    {
+      id: 't1',
+      workspaceId: 'w1',
+      channelId: 'c1',
+      title: 'Done task',
+      description: '',
+      assigneeUid: 'u1',
+      assigneeName: 'John',
+      createdByUid: 'u1',
+      status: 'done',
+      priority: 'medium',
+      dueDate: '2026-05-01',
+      createdAt: '2026-04-20T00:00:00Z',
+      updatedAt: '2026-04-20T00:00:00Z',
+    },
+    {
+      id: 't2',
+      workspaceId: 'w1',
+      channelId: 'c1',
+      title: 'Overdue todo',
+      description: '',
+      assigneeUid: 'u2',
+      assigneeName: 'Ada',
+      createdByUid: 'u1',
+      status: 'todo',
+      priority: 'high',
+      dueDate: '2026-04-25',
+      createdAt: '2026-04-20T00:00:00Z',
+      updatedAt: '2026-04-20T00:00:00Z',
+    },
+    {
+      id: 't3',
+      workspaceId: 'w1',
+      channelId: 'c1',
+      title: 'In progress task',
+      description: '',
+      assigneeUid: 'u2',
+      assigneeName: 'Ada',
+      createdByUid: 'u1',
+      status: 'in_progress',
+      priority: 'low',
+      dueDate: '2026-05-15',
+      createdAt: '2026-04-20T00:00:00Z',
+      updatedAt: '2026-04-20T00:00:00Z',
+    },
+    {
+      id: 't4',
+      workspaceId: 'w1',
+      channelId: 'c1',
+      title: 'Non-team task',
+      description: '',
+      assigneeUid: 'u3',
+      assigneeName: 'Outside',
+      createdByUid: 'u1',
+      status: 'todo',
+      priority: 'low',
+      dueDate: '2026-05-15',
+      createdAt: '2026-04-20T00:00:00Z',
+      updatedAt: '2026-04-20T00:00:00Z',
+    },
+  ];
+
+  const summary = computeTeamProgress(['u1', 'u2'], tasks, members, Date.parse('2026-05-02T00:00:00Z'));
+  assert.equal(summary.totalTasks, 3);
+  assert.equal(summary.doneTasks, 1);
+  assert.equal(summary.inProgressTasks, 1);
+  assert.equal(summary.todoTasks, 1);
+  assert.equal(summary.overdueTasks, 1);
+  assert.equal(summary.completionPct, 33);
+  assert.equal(summary.byMember[0].completionPct, 100);
+  assert.equal(summary.byMember[1].overdueTasks, 1);
+});
+
+test('toggleTeamPollVote enforces single choice and allows toggling off', () => {
+  const poll: TeamPoll = {
+    id: 'p1',
+    workspaceId: 'w1',
+    teamId: 'team1',
+    question: 'Ship Friday?',
+    options: [
+      { id: 'opt1', label: 'Yes', voterUids: [] },
+      { id: 'opt2', label: 'Monday', voterUids: ['u2'] },
+    ],
+    createdByUid: 'u1',
+    createdByName: 'John',
+    createdAt: '2026-05-01T00:00:00Z',
+  };
+
+  const votedYes = toggleTeamPollVote(poll, 'opt1', 'u1');
+  assert.deepEqual(votedYes.options[0].voterUids, ['u1']);
+
+  const switched = toggleTeamPollVote(votedYes, 'opt2', 'u1');
+  assert.deepEqual(switched.options[0].voterUids, []);
+  assert.deepEqual(switched.options[1].voterUids, ['u2', 'u1']);
+
+  const toggledOff = toggleTeamPollVote(switched, 'opt2', 'u1');
+  assert.deepEqual(toggledOff.options[1].voterUids, ['u2']);
 });
 

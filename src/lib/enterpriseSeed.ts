@@ -13,6 +13,9 @@ import type {
   ScheduledMessage,
   ScopedApiKey,
   SharedDocument,
+  TeamDecision,
+  TeamPoll,
+  TeamStandupEntry,
   WebhookSubscription,
   Workspace,
   WorkspaceChannel,
@@ -45,6 +48,9 @@ export interface EnterpriseState {
   apiKeys: ScopedApiKey[];
   webhooks: WebhookSubscription[];
   integrations: ExternalIntegration[];
+  standups?: TeamStandupEntry[];
+  polls?: TeamPoll[];
+  decisions?: TeamDecision[];
 }
 
 export function buildEmptyEnterpriseState(
@@ -104,6 +110,9 @@ export function buildEmptyEnterpriseState(
     ndpaRequests: [],
     apiKeys: [],
     webhooks: [],
+    standups: [],
+    polls: [],
+    decisions: [],
     integrations: [
       {
         provider: 'google_calendar',
@@ -651,5 +660,8 @@ export function buildInitialEnterpriseState(ownerUid = DEMO_USER.uid, ownerName 
     apiKeys: [],
     webhooks,
     integrations,
+    standups: [],
+    polls: [],
+    decisions: [],
   };
 }

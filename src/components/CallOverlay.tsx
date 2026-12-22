@@ -4,6 +4,8 @@ import {
   Mic,
   MicOff,
   Minimize2,
+  Monitor,
+  MonitorOff,
   Phone,
   PhoneOff,
   Video,
@@ -52,10 +54,49 @@ export function CallOverlay({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [screenNotice, setScreenNotice] = useState<string | null>(null);
 
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+
+  const stopScreenShare = () => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    setScreenStream(null);
+  };
+
+  const toggleScreenShare = async () => {
+    if (screenStreamRef.current) {
+      stopScreenShare();
+      setScreenNotice(null);
+      return;
+    }
+    setScreenNotice(null);
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setScreenNotice('Screen sharing is not supported on this device/browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      screenStreamRef.current = stream;
+      setScreenStream(stream);
+      const [track] = stream.getVideoTracks();
+      if (track) {
+        track.addEventListener('ended', () => {
+          screenStreamRef.current = null;
+          setScreenStream(null);
+        });
+      }
+    } catch {
+      setScreenNotice('Screen sharing was cancelled or blocked.');
+    }
+  };
 
   const isCaller = call ? call.callerUid === currentUid : false;
   const peerName = call ? (isCaller ? call.calleeName : call.callerName) : '';
@@ -72,6 +113,11 @@ export function CallOverlay({
     setElapsedSec(0);
     setAutoplayBlocked(false);
     setHasRemoteVideo(false);
+    setScreenNotice(null);
+    stopScreenShare();
+    return () => {
+      stopScreenShare();
+    };
   }, [call?.id]);
 
   // Call duration timer once media (or demo call) is connected
@@ -140,6 +186,16 @@ export function CallOverlay({
       }
     }
   }, [localStream, minimized, call?.status, isCameraOff]);
+
+  // Bind local screen share preview
+  useEffect(() => {
+    if (screenVideoRef.current) {
+      screenVideoRef.current.srcObject = screenStream;
+      if (screenStream) {
+        void screenVideoRef.current.play().catch(() => undefined);
+      }
+    }
+  }, [screenStream, minimized]);
 
   const handleManualUnmutePlayback = () => {
     const targetEl = useVideoElementForPlayback
@@ -323,15 +379,31 @@ export function CallOverlay({
             </button>
           )}
 
-          {callError && (
+          {(callError || screenNotice) && (
             <p className="mt-3 text-xs bg-red-600/90 text-white px-3 py-1.5 rounded-xl max-w-xs">
-              {callError}
+              {callError || screenNotice}
             </p>
           )}
         </div>
 
+        {/* Local Screen Share Preview */}
+        {screenStream && (
+          <div className="relative z-10 w-full h-44 rounded-2xl overflow-hidden border border-emerald-400/60 bg-black my-2 shadow-lg">
+            <video
+              ref={screenVideoRef}
+              muted
+              autoPlay
+              playsInline
+              className="w-full h-full object-contain"
+            />
+            <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-emerald-600/90 text-[10px] font-semibold">
+              Sharing Your Screen
+            </span>
+          </div>
+        )}
+
         {/* Local Video Picture-in-Picture (mirrored selfie preview) */}
-        {isVideo && localStream && !isCameraOff && (
+        {isVideo && localStream && !isCameraOff && !screenStream && (
           <video
             ref={localVideoRef}
             muted
@@ -392,6 +464,22 @@ export function CallOverlay({
                   }`}
                 >
                   {isCameraOff ? <VideoOff className="w-6 h-6" /> : <Video className="w-6 h-6" />}
+                </button>
+              )}
+
+              {isSignalingConnected && (
+                <button
+                  type="button"
+                  onClick={() => void toggleScreenShare()}
+                  aria-label={screenStream ? 'Stop sharing screen' : 'Share screen'}
+                  title={screenStream ? 'Stop sharing screen' : 'Share screen'}
+                  className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    screenStream
+                      ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                      : 'bg-white/20 hover:bg-white/30 text-white'
+                  }`}
+                >
+                  {screenStream ? <MonitorOff className="w-6 h-6" /> : <Monitor className="w-6 h-6" />}
                 </button>
               )}
 

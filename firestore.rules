@@ -320,6 +320,11 @@ service cloud.firestore {
         );
     }
 
+    function isWorkspaceOwnerOnly(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
     function isWorkspaceAdmin(workspaceId) {
       return isWorkspaceActiveMember(workspaceId)
         && getWorkspaceMember(workspaceId, request.auth.uid).role in ['owner', 'admin'];
@@ -327,10 +332,7 @@ service cloud.firestore {
 
     function isWorkspaceOwnerOrAdmin(workspaceId) {
       return isWorkspaceAdmin(workspaceId)
-        || (
-          exists(/databases/$(database)/documents/workspaces/$(workspaceId))
-          && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
-        );
+        || isWorkspaceOwnerOnly(workspaceId);
     }
 
     function isWorkspaceModeratorOrAbove(workspaceId) {
@@ -1050,7 +1052,13 @@ service cloud.firestore {
           && isValidId(workspaceId)
           && isValidId(memberUid)
           && isValidWorkspaceMemberDoc(incoming(), memberUid)
-          && isWorkspaceAdmin(workspaceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && existing().role != 'owner'
+          && incoming().role != 'owner'
+          && (
+            isWorkspaceOwnerOnly(workspaceId)
+            || (existing().role != 'admin' && incoming().role != 'admin')
+          )
           && incoming().uid == existing().uid
           && incoming().joinedAt == existing().joinedAt
           && incoming().updatedAt == request.time
@@ -1058,8 +1066,9 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(workspaceId)
           && isValidId(memberUid)
-          && isWorkspaceAdmin(workspaceId)
-          && existing().role != 'owner';
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && existing().role != 'owner'
+          && (isWorkspaceOwnerOnly(workspaceId) || existing().role != 'admin');
       }
 
       match /channels/{channelId} {
@@ -1071,7 +1080,7 @@ service cloud.firestore {
           && isValidId(channelId)
           && isValidChannel(incoming(), workspaceId, channelId)
           && (
-            isWorkspaceModeratorOrAbove(workspaceId)
+            isWorkspaceOwnerOrAdmin(workspaceId)
             || getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
           )
           && incoming().createdBy == request.auth.uid
@@ -1081,7 +1090,7 @@ service cloud.firestore {
           && isValidId(workspaceId)
           && isValidId(channelId)
           && isValidChannel(incoming(), workspaceId, channelId)
-          && isWorkspaceModeratorOrAbove(workspaceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
           && incoming().createdBy == existing().createdBy

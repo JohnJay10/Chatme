@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { BarChart3, Shield, Trash2, Users, X } from 'lucide-react';
 import {
   canDeleteMessageUnderCompliance,
+  canMemberAssignRole,
+  canMemberManageAdmins,
   isMemberAccessActive,
   type ChannelMessage,
   type Workspace,
@@ -13,11 +15,15 @@ interface AdminConsoleModalProps {
   isOpen: boolean;
   workspace: Workspace | null;
   members: WorkspaceMember[];
+  currentUid: string;
   channelMessages: Record<string, ChannelMessage[]>;
   taskCount: number;
   approvalPendingCount: number;
   documentCount: number;
-  onChangeMemberRole: (uid: string, role: WorkspaceRole) => void;
+  onChangeMemberRole: (
+    uid: string,
+    role: WorkspaceRole,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
   onExtendGuestExpiry: (uid: string, days: number) => void;
   onExpireGuestNow: (uid: string) => void;
   onModerateDeleteMessage: (channelId: string, messageId: string) => { ok: boolean; reason?: string };
@@ -28,6 +34,7 @@ export function AdminConsoleModal({
   isOpen,
   workspace,
   members,
+  currentUid,
   channelMessages,
   taskCount,
   approvalPendingCount,
@@ -39,8 +46,12 @@ export function AdminConsoleModal({
   onClose,
 }: AdminConsoleModalProps) {
   const [modNotice, setModNotice] = useState<string | null>(null);
+  const [roleNotice, setRoleNotice] = useState<string | null>(null);
 
   if (!isOpen || !workspace) return null;
+
+  const actor = members.find((m) => m.uid === currentUid);
+  const actorIsOwner = canMemberManageAdmins(actor, workspace);
 
   const allChannelMsgs = Object.values(channelMessages)
     .flat()
@@ -64,7 +75,9 @@ export function AdminConsoleModal({
               Admin Console · {workspace.name}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              User management, RBAC roles, guest expiration, usage analytics, and content moderation
+              {actorIsOwner
+                ? 'As workspace creator, only you can promote or remove Admins.'
+                : 'You are an Admin. Only the workspace creator can promote or remove Admins.'}
             </p>
           </div>
           <button
@@ -118,6 +131,11 @@ export function AdminConsoleModal({
               <Users className="w-3.5 h-3.5 text-[#0E4DA4]" />
               Users, Roles &amp; Guest Access Expiration
             </h4>
+            {roleNotice && (
+              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                {roleNotice}
+              </p>
+            )}
             {members.length === 0 ? (
               <p className="text-xs text-slate-500 border border-slate-200 rounded-2xl p-4">
                 No workspace members yet.
@@ -126,30 +144,57 @@ export function AdminConsoleModal({
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl">
                 {members.map((m) => {
                   const active = isMemberAccessActive(m);
+                  const isOwnerRow = m.role === 'owner' || m.uid === workspace.ownerUid;
+                  const canEditRow =
+                    !isOwnerRow &&
+                    (canMemberAssignRole(actor, workspace, m, 'member') ||
+                      canMemberAssignRole(actor, workspace, m, 'moderator') ||
+                      canMemberAssignRole(actor, workspace, m, 'admin'));
+                  const canGrantAdmin = actorIsOwner && !isOwnerRow;
+
                   return (
                     <div key={m.uid} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">{m.displayName}</p>
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {m.displayName}
+                          {m.uid === currentUid ? ' (You)' : ''}
+                        </p>
                         <p className="text-xs text-slate-500 truncate tabular-nums">
                           {m.email || m.phone || 'Workspace member'} · {active ? 'Active' : 'Expired'}
                           {m.role === 'guest' && m.expiresAt && ` · Expires ${new Date(m.expiresAt).toLocaleDateString()}`}
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                        <select
-                          aria-label={`Role for ${m.displayName}`}
-                          value={m.role}
-                          onChange={(e) => onChangeMemberRole(m.uid, e.target.value as WorkspaceRole)}
-                          className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
-                        >
-                          <option value="owner">Owner</option>
-                          <option value="admin">Admin</option>
-                          <option value="moderator">Moderator</option>
-                          <option value="member">Member</option>
-                          <option value="guest">Guest</option>
-                        </select>
+                        {isOwnerRow ? (
+                          <span className="h-9 px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold inline-flex items-center">
+                            Owner (Creator)
+                          </span>
+                        ) : !canEditRow ? (
+                          <span className="h-9 px-3 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold capitalize inline-flex items-center">
+                            {m.role}
+                          </span>
+                        ) : (
+                          <select
+                            aria-label={`Role for ${m.displayName}`}
+                            value={m.role}
+                            onChange={async (e) => {
+                              setRoleNotice(null);
+                              const nextRole = e.target.value as WorkspaceRole;
+                              const res = await onChangeMemberRole(m.uid, nextRole);
+                              if (res && res.ok === false) {
+                                setRoleNotice(res.message || 'You do not have permission to assign this role.');
+                              }
+                            }}
+                            className="h-9 px-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-900"
+                          >
+                            {canGrantAdmin && <option value="admin">Admin</option>}
+                            <option value="moderator">Moderator</option>
+                            <option value="member">Member</option>
+                            <option value="guest">Guest</option>
+                          </select>
+                        )}
 
-                        {m.role === 'guest' && (
+                        {m.role === 'guest' && canEditRow && (
                           <>
                             <button
                               type="button"

@@ -51,6 +51,7 @@ import type {
   WorkspaceInvite,
   WorkspaceMember,
   WorkspaceRole,
+  WorkspaceTeam,
 } from '../lib/enterpriseLogic';
 
 export type SidebarTab = 'chats' | 'workspaces' | 'workhub' | 'contacts' | 'profile';
@@ -136,6 +137,12 @@ interface SidebarProps {
     guestDays?: number;
   }) => Promise<{ ok: boolean; matchedAccount?: boolean; message?: string } | void> | void;
   onRemoveMember: (memberUid: string) => void;
+  onChangeMemberRole?: (
+    uid: string,
+    role: WorkspaceRole,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onOpenTeamHub?: (team: WorkspaceTeam) => void;
+  onStartTeamCall?: (team: WorkspaceTeam, mode: 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN') => void;
   onSendInvite: (
     channel: 'link' | 'email' | 'phone',
     target: string,
@@ -205,6 +212,9 @@ export function Sidebar({
   onToggleTeamMember,
   onAddMember,
   onRemoveMember,
+  onChangeMemberRole,
+  onOpenTeamHub,
+  onStartTeamCall,
   onSendInvite,
   incomingTeamInvites = [],
   onRespondTeamInvite,
@@ -592,6 +602,9 @@ export function Sidebar({
             onToggleTeamMember={onToggleTeamMember}
             onAddMember={onAddMember}
             onRemoveMember={onRemoveMember}
+            onChangeMemberRole={onChangeMemberRole}
+            onOpenTeamHub={onOpenTeamHub}
+            onStartTeamCall={onStartTeamCall}
             onSendInvite={onSendInvite}
             incomingTeamInvites={incomingTeamInvites}
             onRespondTeamInvite={onRespondTeamInvite}

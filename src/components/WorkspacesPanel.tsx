@@ -6,17 +6,21 @@ import {
   Link2,
   Lock,
   Megaphone,
+  Monitor,
   Moon,
+  Phone,
   Plus,
   Shield,
   ShieldAlert,
   Trash2,
   UserPlus,
   Users,
+  Video,
   Webhook,
 } from 'lucide-react';
 import type { ContactItem, DirectoryUser } from '../lib/chatLogic';
 import {
+  canMemberManageAdmins,
   canMemberManageWorkspace,
   isMemberAccessActive,
   type ChannelKind,
@@ -26,6 +30,7 @@ import {
   type WorkspaceInvite,
   type WorkspaceMember,
   type WorkspaceRole,
+  type WorkspaceTeam,
 } from '../lib/enterpriseLogic';
 
 interface WorkspacesPanelProps {
@@ -75,6 +80,12 @@ interface WorkspacesPanelProps {
     guestDays?: number;
   }) => Promise<{ ok: boolean; matchedAccount?: boolean; message?: string } | void> | void;
   onRemoveMember: (memberUid: string) => void;
+  onChangeMemberRole?: (
+    uid: string,
+    role: WorkspaceRole,
+  ) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onOpenTeamHub?: (team: WorkspaceTeam) => void;
+  onStartTeamCall?: (team: WorkspaceTeam, mode: 'VOICE' | 'VIDEO' | 'SCREEN' | 'COSCREEN') => void;
   onSendInvite: (
     channel: 'link' | 'email' | 'phone',
     target: string,
@@ -115,6 +126,9 @@ export function WorkspacesPanel({
   onToggleTeamMember,
   onAddMember,
   onRemoveMember,
+  onChangeMemberRole,
+  onOpenTeamHub,
+  onStartTeamCall,
   onSendInvite,
   incomingTeamInvites = [],
   onRespondTeamInvite,
@@ -179,6 +193,7 @@ export function WorkspacesPanel({
 
   const currentMember = members.find((m) => m.uid === currentUid);
   const isManager = canMemberManageWorkspace(currentMember);
+  const isOwner = canMemberManageAdmins(currentMember, workspace);
   const activeMembersCount = members.filter((m) => isMemberAccessActive(m)).length;
 
   const memberUidSet = new Set(members.map((m) => m.uid));
@@ -1224,13 +1239,13 @@ export function WorkspacesPanel({
                                 </p>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
-                                {linkedCh && (
+                                {onOpenTeamHub && (
                                   <button
                                     type="button"
-                                    onClick={() => onSelectChannel(linkedCh.id)}
-                                    className="text-[11px] font-semibold text-[#0E4DA4] hover:underline cursor-pointer"
+                                    onClick={() => onOpenTeamHub(team)}
+                                    className="h-7 px-2 rounded-md bg-[#0E4DA4] text-white text-[11px] font-semibold hover:bg-[#093575] cursor-pointer"
                                   >
-                                    Chat
+                                    Open Hub
                                   </button>
                                 )}
                                 {isManager && (
@@ -1245,6 +1260,45 @@ export function WorkspacesPanel({
                                   </button>
                                 )}
                               </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-200/70">
+                              {linkedCh && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectChannel(linkedCh.id)}
+                                  className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 cursor-pointer"
+                                >
+                                  Chat
+                                </button>
+                              )}
+                              {onStartTeamCall && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onStartTeamCall(team, 'VOICE')}
+                                    className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Phone className="w-2.5 h-2.5" />
+                                    Call
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onStartTeamCall(team, 'VIDEO')}
+                                    className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Video className="w-2.5 h-2.5" />
+                                    Video
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onStartTeamCall(team, 'SCREEN')}
+                                    className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Monitor className="w-2.5 h-2.5" />
+                                    Screen
+                                  </button>
+                                </>
+                              )}
                             </div>
                             {isEditing && (
                               <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200/80">
@@ -1296,24 +1350,65 @@ export function WorkspacesPanel({
                       const linkedCh =
                         channels.find((c) => c.teamId === team.id) || channels[0] || null;
                       return (
-                        <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-slate-800 truncate">
-                              {team.name} ({effectiveMemberUids.length})
-                            </p>
-                            <p className="text-[11px] text-slate-500 truncate">
-                              {names.length > 0 ? names.join(', ') : 'No members assigned'}
-                            </p>
+                        <div key={team.id} className="rounded-lg bg-[#F5F8FC] px-2.5 py-2 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-800 truncate">
+                                {team.name} ({effectiveMemberUids.length})
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {names.length > 0 ? names.join(', ') : 'No members assigned'}
+                              </p>
+                            </div>
+                            {onOpenTeamHub && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenTeamHub(team)}
+                                className="h-7 px-2 rounded-md bg-[#0E4DA4] text-white text-[11px] font-semibold hover:bg-[#093575] shrink-0 cursor-pointer"
+                              >
+                                Open Hub
+                              </button>
+                            )}
                           </div>
-                          {linkedCh && (
-                            <button
-                              type="button"
-                              onClick={() => onSelectChannel(linkedCh.id)}
-                              className="text-[11px] font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer"
-                            >
-                              Chat
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-slate-200/70">
+                            {linkedCh && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectChannel(linkedCh.id)}
+                                className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 cursor-pointer"
+                              >
+                                Chat
+                              </button>
+                            )}
+                            {onStartTeamCall && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => onStartTeamCall(team, 'VOICE')}
+                                  className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Phone className="w-2.5 h-2.5" />
+                                  Call
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onStartTeamCall(team, 'VIDEO')}
+                                  className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Video className="w-2.5 h-2.5" />
+                                  Video
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onStartTeamCall(team, 'SCREEN')}
+                                  className="h-6 px-2 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:text-[#0E4DA4] hover:border-[#0E4DA4]/40 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Monitor className="w-2.5 h-2.5" />
+                                  Screen
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1462,33 +1557,78 @@ export function WorkspacesPanel({
         </div>
 
         <div className="space-y-1.5">
-          {members.map((m) => (
-            <div
-              key={m.uid}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between gap-2"
-            >
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900 truncate">
-                  {m.displayName}
-                  {m.uid === currentUid && ' (You)'}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  <span className="capitalize">{m.role}</span>
-                  {(m.email || m.phone) && ` · ${m.email || m.phone}`}
-                </p>
+          {members.map((m) => {
+            const isOwnerRow = m.role === 'owner' || m.uid === workspace.ownerUid;
+            const canRemove =
+              isManager &&
+              !isOwnerRow &&
+              m.uid !== currentUid &&
+              (isOwner || m.role !== 'admin');
+            return (
+              <div
+                key={m.uid}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 truncate flex items-center gap-1.5">
+                    <span className="truncate">
+                      {m.displayName}
+                      {m.uid === currentUid && ' (You)'}
+                    </span>
+                    {isOwnerRow ? (
+                      <span className="px-1.5 py-0.5 rounded bg-[#0E4DA4] text-white text-[9px] font-bold shrink-0">
+                        Owner
+                      </span>
+                    ) : m.role === 'admin' ? (
+                      <span className="px-1.5 py-0.5 rounded bg-[#EBF2FC] text-[#0E4DA4] text-[9px] font-bold shrink-0">
+                        Admin
+                      </span>
+                    ) : null}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    <span className="capitalize">{isOwnerRow ? 'creator' : m.role}</span>
+                    {(m.email || m.phone) && ` · ${m.email || m.phone}`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {isOwner && !isOwnerRow && onChangeMemberRole && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextRole: WorkspaceRole = m.role === 'admin' ? 'member' : 'admin';
+                        const res = await onChangeMemberRole(m.uid, nextRole);
+                        if (res && res.ok === false) {
+                          setStructureFeedback({
+                            kind: 'warn',
+                            text: res.message || 'Could not update role.',
+                          });
+                        } else if (res && res.message) {
+                          setStructureFeedback({ kind: 'ok', text: res.message });
+                        }
+                      }}
+                      className={`h-7 px-2 rounded-lg text-[10px] font-semibold cursor-pointer ${
+                        m.role === 'admin'
+                          ? 'bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100'
+                          : 'bg-[#EBF2FC] text-[#0E4DA4] hover:bg-[#DCE8FA]'
+                      }`}
+                    >
+                      {m.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                    </button>
+                  )}
+                  {canRemove && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveMember(m.uid)}
+                      aria-label={`Remove ${m.displayName}`}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              {isManager && m.role !== 'owner' && m.uid !== currentUid && (
-                <button
-                  type="button"
-                  onClick={() => onRemoveMember(m.uid)}
-                  aria-label={`Remove ${m.displayName}`}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 cursor-pointer shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {sentPendingInvites.length > 0 && (

@@ -44,6 +44,7 @@ import { GroupCallOverlay } from './components/GroupCallOverlay';
 import { SecurityComplianceModal } from './components/SecurityComplianceModal';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
 import { IntegrationsModal } from './components/IntegrationsModal';
+import { TeamRoomModal, type TeamCallLaunchMode } from './components/TeamRoomModal';
 import {
   enqueueOutbox,
   formatMessagePreview,
@@ -79,6 +80,8 @@ import {
   addTeamToWorkspace,
   buildWorkspaceMemberRecord,
   canDeleteMessageUnderCompliance,
+  canMemberAssignRole,
+  canMemberManageAdmins,
   canMemberPostInChannel,
   computeDisappearingExpiryIso,
   evaluateFocusRouting,
@@ -88,6 +91,7 @@ import {
   isMemberAccessActive,
   parseSlashCommand,
   toggleMemberInTeam,
+  toggleTeamPollVote,
   type ApprovalRequest,
   type BotInteractiveButton,
   type ChannelKind,
@@ -100,8 +104,12 @@ import {
   type RsvpStatus,
   type ScopedApiKey,
   type SharedDocument,
+  type StandupStatus,
   type TaskPriority,
   type TaskStatus,
+  type TeamDecision,
+  type TeamPoll,
+  type TeamStandupEntry,
   type WebhookSubscription,
   type Workspace,
   type WorkspaceChannel,
@@ -325,6 +333,16 @@ function ChatMeWorkspace() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [integrationsModalOpen, setIntegrationsModalOpen] = useState(false);
   const [activeGroupCall, setActiveGroupCall] = useState<GroupCallRecord | null>(null);
+  const [groupCallFlags, setGroupCallFlags] = useState<{ screenShare: boolean; coScreen: boolean }>({
+    screenShare: false,
+    coScreen: false,
+  });
+  const [selectedTeamIdForHub, setSelectedTeamIdForHub] = useState<string | null>(null);
+  const [teamHubStore, setTeamHubStore] = useState<{
+    standups: TeamStandupEntry[];
+    polls: TeamPoll[];
+    decisions: TeamDecision[];
+  }>({ standups: [], polls: [], decisions: [] });
   const [complianceBanner, setComplianceBanner] = useState<string | null>(null);
   const [pendingInvite, setPendingInvite] = useState<{
     token: string;
@@ -4531,6 +4549,34 @@ function ChatMeWorkspace() {
     [enterprise.meetings, activeWorkspaceId],
   );
 
+  const activeWsIdForHub = enterprise.workspace?.id;
+
+  useEffect(() => {
+    if (!activeWsIdForHub) {
+      setTeamHubStore({ standups: [], polls: [], decisions: [] });
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`chatme_team_hub_${activeWsIdForHub}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          standups?: TeamStandupEntry[];
+          polls?: TeamPoll[];
+          decisions?: TeamDecision[];
+        };
+        setTeamHubStore({
+          standups: Array.isArray(parsed.standups) ? parsed.standups : [],
+          polls: Array.isArray(parsed.polls) ? parsed.polls : [],
+          decisions: Array.isArray(parsed.decisions) ? parsed.decisions : [],
+        });
+      } else {
+        setTeamHubStore({ standups: [], polls: [], decisions: [] });
+      }
+    } catch {
+      setTeamHubStore({ standups: [], polls: [], decisions: [] });
+    }
+  }, [activeWsIdForHub]);
+
   if (!authReady && !isDemoMode) {
     return (
       <div className="min-h-screen bg-[#F5F8FC] flex items-center justify-center p-6">
@@ -4616,6 +4662,133 @@ function ChatMeWorkspace() {
     });
   };
 
+  const persistTeamHubStore = (next: {
+    standups: TeamStandupEntry[];
+    polls: TeamPoll[];
+    decisions: TeamDecision[];
+  }) => {
+    setTeamHubStore(next);
+    if (activeWsIdForHub) {
+      try {
+        localStorage.setItem(`chatme_team_hub_${activeWsIdForHub}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  };
+
+  const handleStartTeamCall = (team: WorkspaceTeam, mode: TeamCallLaunchMode) => {
+    unlockAudio();
+    const participants = Array.from(
+      new Set([
+        userProfile.uid,
+        ...team.memberUids,
+        ...enterprise.members.filter((m) => m.teamId === team.id).map((m) => m.uid),
+      ]),
+    );
+    setGroupCallFlags({
+      screenShare: mode === 'SCREEN',
+      coScreen: mode === 'SCREEN' || mode === 'COSCREEN',
+    });
+    setActiveGroupCall({
+      id: makeClientId('gcall'),
+      scopeType: 'channel',
+      scopeId: team.id,
+      title:
+        mode === 'COSCREEN'
+          ? `${team.name} Co-Screen Board`
+          : mode === 'SCREEN'
+          ? `${team.name} Screen Share`
+          : `${team.name} ${mode === 'VIDEO' ? 'Video Call' : 'Voice Call'}`,
+      callType: mode === 'VOICE' ? 'AUDIO' : 'VIDEO',
+      initiatorUid: userProfile.uid,
+      participantUids: participants,
+      status: 'ACTIVE',
+      startedAt: new Date().toISOString(),
+      durationSec: 0,
+    });
+  };
+
+  const handleChangeMemberRole = async (
+    uid: string,
+    role: WorkspaceRole,
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const ws = enterprise.workspace;
+    const wsId = ws?.id;
+    if (!ws || !wsId) return { ok: false, message: 'No active workspace.' };
+    const actor = enterprise.members.find((m) => m.uid === userProfile.uid);
+    const target = enterprise.members.find((m) => m.uid === uid);
+    if (!target) return { ok: false, message: 'Member not found.' };
+    if (!canMemberAssignRole(actor, ws, target, role)) {
+      return {
+        ok: false,
+        message: 'Only the workspace creator (Owner) can promote or remove Admins.',
+      };
+    }
+
+    const nextExpiresIso =
+      role === 'guest' && !target.expiresAt
+        ? new Date(Date.now() + 7 * 86400_000).toISOString()
+        : target.expiresAt;
+
+    const prevMembers = enterprise.members;
+    setEnterprise((prev) => {
+      const nextMembers = prev.members.map((m) =>
+        m.uid === uid
+          ? {
+              ...m,
+              role,
+              status: 'active' as const,
+              expiresAt: nextExpiresIso,
+            }
+          : m,
+      );
+      return {
+        ...prev,
+        members: nextMembers,
+        membersByWorkspace: {
+          ...(prev.membersByWorkspace || {}),
+          [wsId]: nextMembers,
+        },
+      };
+    });
+
+    if (!isDemoMode && fbUser && fbUser.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'workspaces', wsId, 'members', uid), {
+          role,
+          status: 'active',
+          ...(role === 'guest' && nextExpiresIso
+            ? { expiresAt: Timestamp.fromDate(new Date(nextExpiresIso)) }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        setEnterprise((prev) => ({
+          ...prev,
+          members: prevMembers,
+          membersByWorkspace: {
+            ...(prev.membersByWorkspace || {}),
+            [wsId]: prevMembers,
+          },
+        }));
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? `Could not update role: ${err.message}`
+              : 'Permission denied updating member role.',
+        };
+      }
+    }
+
+    appendAuditLog('admin.member.role_updated', target.displayName, `Role changed to ${role}`);
+    return {
+      ok: true,
+      message: `${target.displayName} is now ${role === 'admin' ? 'an Admin' : role}.`,
+    };
+  };
+
   const handleEndGroupCall = () => {
     if (!activeGroupCall) return;
     const endedIso = new Date().toISOString();
@@ -4634,6 +4807,7 @@ function ChatMeWorkspace() {
       callHistory: [finished, ...prev.callHistory],
     }));
     setActiveGroupCall(null);
+    setGroupCallFlags({ screenShare: false, coScreen: false });
   };
 
   const handleTaskStatusUpdate = (taskId: string, status: TaskStatus) => {
@@ -5595,11 +5769,16 @@ function ChatMeWorkspace() {
             message: `Invite request sent to ${demoLabel} (Pending acceptance).`,
           };
         }}
+        onChangeMemberRole={handleChangeMemberRole}
+        onOpenTeamHub={(team) => setSelectedTeamIdForHub(team.id)}
+        onStartTeamCall={handleStartTeamCall}
         onRemoveMember={(memberUid) => {
           if (!enterprise.workspace || memberUid === userProfile.uid) return;
           const wsId = enterprise.workspace.id;
+          const actor = enterprise.members.find((m) => m.uid === userProfile.uid);
           const target = enterprise.members.find((m) => m.uid === memberUid);
-          if (!target || target.role === 'owner') return;
+          if (!target || target.role === 'owner' || target.uid === enterprise.workspace.ownerUid) return;
+          if (target.role === 'admin' && !canMemberManageAdmins(actor, enterprise.workspace)) return;
 
           const cleanedWs: Workspace = {
             ...enterprise.workspace,
@@ -6847,53 +7026,12 @@ function ChatMeWorkspace() {
         isOpen={adminModalOpen}
         workspace={enterprise.workspace}
         members={enterprise.members}
+        currentUid={userProfile.uid}
         channelMessages={enterprise.channelMessages}
         taskCount={scopedTasks.length}
         approvalPendingCount={scopedApprovals.filter((a) => a.status === 'pending').length}
         documentCount={scopedDocuments.length}
-        onChangeMemberRole={(uid, role) => {
-          const wsId = enterprise.workspace?.id;
-          const existingMem = enterprise.members.find((m) => m.uid === uid);
-          const nextExpiresIso =
-            role === 'guest' && !existingMem?.expiresAt
-              ? new Date(Date.now() + 7 * 86400_000).toISOString()
-              : existingMem?.expiresAt;
-          setEnterprise((prev) => {
-            const nextMembers = prev.members.map((m) =>
-              m.uid === uid
-                ? {
-                    ...m,
-                    role,
-                    status: 'active' as const,
-                    expiresAt: nextExpiresIso,
-                  }
-                : m,
-            );
-            return {
-              ...prev,
-              members: nextMembers,
-              ...(wsId
-                ? {
-                    membersByWorkspace: {
-                      ...(prev.membersByWorkspace || {}),
-                      [wsId]: nextMembers,
-                    },
-                  }
-                : {}),
-            };
-          });
-          if (!isDemoMode && fbUser && fbUser.emailVerified && wsId) {
-            void updateDoc(doc(db, 'workspaces', wsId, 'members', uid), {
-              role,
-              status: 'active',
-              ...(role === 'guest' && nextExpiresIso
-                ? { expiresAt: Timestamp.fromDate(new Date(nextExpiresIso)) }
-                : {}),
-              updatedAt: serverTimestamp(),
-            }).catch(() => undefined);
-          }
-          appendAuditLog('admin.member.role_updated', uid, `Role changed to ${role}`);
-        }}
+        onChangeMemberRole={handleChangeMemberRole}
         onExtendGuestExpiry={(uid, days) => {
           const wsId = enterprise.workspace?.id;
           const nextExpiresIso = new Date(Date.now() + days * 86400_000).toISOString();
@@ -7065,9 +7203,205 @@ function ChatMeWorkspace() {
         onClose={() => setIntegrationsModalOpen(false)}
       />
 
+      <TeamRoomModal
+        isOpen={Boolean(selectedTeamIdForHub)}
+        workspace={enterprise.workspace}
+        team={
+          enterprise.workspace?.teams.find((t) => t.id === selectedTeamIdForHub) || null
+        }
+        channels={enterprise.channels}
+        members={enterprise.members}
+        tasks={scopedTasks}
+        meetings={scopedMeetings}
+        standups={teamHubStore.standups}
+        polls={teamHubStore.polls}
+        decisions={teamHubStore.decisions}
+        currentUid={userProfile.uid}
+        currentUserName={userProfile.displayName}
+        onClose={() => setSelectedTeamIdForHub(null)}
+        onOpenChannel={(chId) => {
+          setActiveChannelId(chId);
+          setActiveConvId(null);
+          setActiveTab('chats');
+        }}
+        onStartTeamCall={(team, mode) => {
+          handleStartTeamCall(team, mode);
+        }}
+        onAssignTask={({ title, assigneeUid, dueDate, priority, channelId }) => {
+          const wsId = enterprise.workspace?.id;
+          if (!wsId) return;
+          const assignee = enterprise.members.find((m) => m.uid === assigneeUid);
+          const taskId = makeClientId('task');
+          const nowIso = new Date().toISOString();
+          const newTask: WorkspaceTask = {
+            id: taskId,
+            workspaceId: wsId,
+            channelId,
+            title,
+            description: '',
+            assigneeUid,
+            assigneeName: assignee?.displayName || userProfile.displayName,
+            createdByUid: userProfile.uid,
+            status: 'todo',
+            priority,
+            dueDate,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            tasks: [newTask, ...prev.tasks],
+          }));
+          if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            void setDoc(doc(db, 'workspaces', wsId, 'tasks', taskId), {
+              ...newTask,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+          appendAuditLog('task.created', title, `Assigned to ${newTask.assigneeName}`);
+        }}
+        onCycleTaskStatus={(taskId) => {
+          const existing = enterprise.tasks.find((t) => t.id === taskId);
+          if (!existing) return;
+          const nextStatus: TaskStatus =
+            existing.status === 'todo'
+              ? 'in_progress'
+              : existing.status === 'in_progress'
+              ? 'done'
+              : 'todo';
+          handleTaskStatusUpdate(taskId, nextStatus);
+        }}
+        onScheduleMeeting={({ title, agenda, startIso, endIso, channelId }) => {
+          const wsId = enterprise.workspace?.id;
+          if (!wsId) return;
+          const meetingId = makeClientId('meet');
+          const newMeeting: MeetingItem = {
+            id: meetingId,
+            workspaceId: wsId,
+            channelId,
+            title,
+            agenda,
+            startIso,
+            endIso,
+            organizerUid: userProfile.uid,
+            organizerName: userProfile.displayName,
+            rsvps: { [userProfile.uid]: 'going' },
+            notes: '',
+            actionItems: [],
+            postedSummaryToChannel: false,
+            createdAt: new Date().toISOString(),
+          };
+          setEnterprise((prev) => ({
+            ...prev,
+            meetings: [newMeeting, ...prev.meetings],
+          }));
+          if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+            void setDoc(doc(db, 'workspaces', wsId, 'meetings', meetingId), {
+              ...newMeeting,
+              createdAt: serverTimestamp(),
+            }).catch(() => undefined);
+          }
+          appendAuditLog('meeting.scheduled', title, new Date(startIso).toLocaleString());
+        }}
+        onRsvpMeeting={(meetingId, status) => {
+          setEnterprise((prev) => ({
+            ...prev,
+            meetings: prev.meetings.map((m) =>
+              m.id === meetingId
+                ? { ...m, rsvps: { ...m.rsvps, [userProfile.uid]: status } }
+                : m,
+            ),
+          }));
+        }}
+        onPostToTeamChat={(channelId, body) => {
+          postChannelMessage(channelId, body);
+        }}
+        onAddStandup={({ teamId, yesterday, today, blockers, status, postToChat, channelId }) => {
+          const wsId = enterprise.workspace?.id;
+          if (!wsId) return;
+          const entry: TeamStandupEntry = {
+            id: makeClientId('standup'),
+            workspaceId: wsId,
+            teamId,
+            authorUid: userProfile.uid,
+            authorName: userProfile.displayName,
+            yesterday,
+            today,
+            blockers,
+            status: status as StandupStatus,
+            createdAt: new Date().toISOString(),
+          };
+          persistTeamHubStore({
+            ...teamHubStore,
+            standups: [entry, ...teamHubStore.standups],
+          });
+          if (postToChat && channelId) {
+            const badge =
+              status === 'blocked' ? 'BLOCKED' : status === 'need_help' ? 'NEED HELP' : 'ON TRACK';
+            postChannelMessage(
+              channelId,
+              `Standup [${badge}] — ${userProfile.displayName}\nToday: ${today}${yesterday ? `\nDone: ${yesterday}` : ''}${blockers ? `\nBlocker: ${blockers}` : ''}`,
+            );
+          }
+        }}
+        onCreatePoll={({ teamId, question, options }) => {
+          const wsId = enterprise.workspace?.id;
+          if (!wsId) return;
+          const poll: TeamPoll = {
+            id: makeClientId('poll'),
+            workspaceId: wsId,
+            teamId,
+            question,
+            options: options.map((label, idx) => ({
+              id: `opt_${Date.now()}_${idx}`,
+              label,
+              voterUids: [],
+            })),
+            createdByUid: userProfile.uid,
+            createdByName: userProfile.displayName,
+            createdAt: new Date().toISOString(),
+          };
+          persistTeamHubStore({
+            ...teamHubStore,
+            polls: [poll, ...teamHubStore.polls],
+          });
+        }}
+        onVotePoll={(pollId, optionId) => {
+          persistTeamHubStore({
+            ...teamHubStore,
+            polls: teamHubStore.polls.map((p) =>
+              p.id === pollId ? toggleTeamPollVote(p, optionId, userProfile.uid) : p,
+            ),
+          });
+        }}
+        onAddDecision={({ teamId, title, rationale }) => {
+          const wsId = enterprise.workspace?.id;
+          if (!wsId) return;
+          const decision: TeamDecision = {
+            id: makeClientId('dec'),
+            workspaceId: wsId,
+            teamId,
+            title,
+            rationale,
+            decidedByUid: userProfile.uid,
+            decidedByName: userProfile.displayName,
+            createdAt: new Date().toISOString(),
+          };
+          persistTeamHubStore({
+            ...teamHubStore,
+            decisions: [decision, ...teamHubStore.decisions],
+          });
+        }}
+        onChangeMemberRole={handleChangeMemberRole}
+      />
+
       <GroupCallOverlay
         call={activeGroupCall}
         members={enterprise.members}
+        currentUserName={userProfile.displayName}
+        initialScreenShare={groupCallFlags.screenShare}
+        initialCoScreen={groupCallFlags.coScreen}
         onEndCall={handleEndGroupCall}
       />
 

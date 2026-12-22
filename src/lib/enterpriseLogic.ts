@@ -818,3 +818,200 @@ export function buildNdpaExportPayload(params: {
     2,
   );
 }
+
+// --- Team Owner/Admin Governance & Collaborative Hub Logic ---
+
+export type StandupStatus = 'on_track' | 'need_help' | 'blocked';
+
+export interface TeamStandupEntry {
+  id: string;
+  workspaceId: string;
+  teamId: string;
+  authorUid: string;
+  authorName: string;
+  yesterday: string;
+  today: string;
+  blockers: string;
+  status: StandupStatus;
+  createdAt: string;
+}
+
+export interface TeamPollOption {
+  id: string;
+  label: string;
+  voterUids: string[];
+}
+
+export interface TeamPoll {
+  id: string;
+  workspaceId: string;
+  teamId: string;
+  question: string;
+  options: TeamPollOption[];
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface TeamDecision {
+  id: string;
+  workspaceId: string;
+  teamId: string;
+  title: string;
+  rationale: string;
+  decidedByUid: string;
+  decidedByName: string;
+  createdAt: string;
+}
+
+export interface TeamMemberProgressRow {
+  uid: string;
+  displayName: string;
+  role: WorkspaceRole;
+  totalTasks: number;
+  doneTasks: number;
+  inProgressTasks: number;
+  todoTasks: number;
+  completionPct: number;
+  overdueTasks: number;
+}
+
+export interface TeamProgressSummary {
+  totalTasks: number;
+  doneTasks: number;
+  inProgressTasks: number;
+  todoTasks: number;
+  overdueTasks: number;
+  completionPct: number;
+  byMember: TeamMemberProgressRow[];
+}
+
+export function isWorkspaceCreator(
+  uid: string | undefined,
+  workspace: Workspace | null | undefined,
+): boolean {
+  if (!uid || !workspace) return false;
+  return workspace.ownerUid === uid;
+}
+
+export function canMemberManageAdmins(
+  actor: WorkspaceMember | undefined,
+  workspace: Workspace | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!actor || !workspace || !isMemberAccessActive(actor, nowMs)) return false;
+  return actor.role === 'owner' || actor.uid === workspace.ownerUid;
+}
+
+export function canMemberAssignRole(
+  actor: WorkspaceMember | undefined,
+  workspace: Workspace | null | undefined,
+  target: WorkspaceMember,
+  nextRole: WorkspaceRole,
+  nowMs = Date.now(),
+): boolean {
+  if (!actor || !workspace || !isMemberAccessActive(actor, nowMs)) return false;
+  // Owner row is immutable and nobody else can be promoted to owner
+  if (target.role === 'owner' || target.uid === workspace.ownerUid) return false;
+  if (nextRole === 'owner') return false;
+
+  const actorIsOwner = canMemberManageAdmins(actor, workspace, nowMs);
+  if (actorIsOwner) return true;
+
+  // Promoted admins can manage moderator/member/guest, never promote/demote other admins
+  if (actor.role === 'admin') {
+    return target.role !== 'admin' && nextRole !== 'admin';
+  }
+  return false;
+}
+
+export function computeTeamProgress(
+  teamMemberUids: string[],
+  tasks: WorkspaceTask[],
+  members: WorkspaceMember[],
+  nowMs = Date.now(),
+): TeamProgressSummary {
+  const memberSet = new Set(teamMemberUids);
+  const relevantTasks =
+    memberSet.size > 0
+      ? tasks.filter((t) => memberSet.has(t.assigneeUid))
+      : [];
+
+  let doneTasks = 0;
+  let inProgressTasks = 0;
+  let todoTasks = 0;
+  let overdueTasks = 0;
+
+  for (const t of relevantTasks) {
+    if (t.status === 'done') {
+      doneTasks += 1;
+    } else if (t.status === 'in_progress') {
+      inProgressTasks += 1;
+    } else {
+      todoTasks += 1;
+    }
+    if (t.status !== 'done' && t.dueDate) {
+      const dueMs = Date.parse(t.dueDate);
+      if (!Number.isNaN(dueMs) && dueMs < nowMs) {
+        overdueTasks += 1;
+      }
+    }
+  }
+
+  const byMember: TeamMemberProgressRow[] = teamMemberUids.map((uid) => {
+    const m = members.find((item) => item.uid === uid);
+    const mine = relevantTasks.filter((t) => t.assigneeUid === uid);
+    const mDone = mine.filter((t) => t.status === 'done').length;
+    const mInProg = mine.filter((t) => t.status === 'in_progress').length;
+    const mTodo = mine.filter((t) => t.status === 'todo').length;
+    const mOverdue = mine.filter((t) => {
+      if (t.status === 'done' || !t.dueDate) return false;
+      const dueMs = Date.parse(t.dueDate);
+      return !Number.isNaN(dueMs) && dueMs < nowMs;
+    }).length;
+    return {
+      uid,
+      displayName: m?.displayName || uid,
+      role: m?.role || 'member',
+      totalTasks: mine.length,
+      doneTasks: mDone,
+      inProgressTasks: mInProg,
+      todoTasks: mTodo,
+      completionPct: mine.length > 0 ? Math.round((mDone / mine.length) * 100) : 0,
+      overdueTasks: mOverdue,
+    };
+  });
+
+  const totalTasks = relevantTasks.length;
+  return {
+    totalTasks,
+    doneTasks,
+    inProgressTasks,
+    todoTasks,
+    overdueTasks,
+    completionPct: totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0,
+    byMember,
+  };
+}
+
+export function toggleTeamPollVote(
+  poll: TeamPoll,
+  optionId: string,
+  voterUid: string,
+): TeamPoll {
+  return {
+    ...poll,
+    options: poll.options.map((opt) => {
+      const withoutVoter = opt.voterUids.filter((u) => u !== voterUid);
+      if (opt.id !== optionId) {
+        return { ...opt, voterUids: withoutVoter };
+      }
+      const alreadyVoted = opt.voterUids.includes(voterUid);
+      return {
+        ...opt,
+        voterUids: alreadyVoted ? withoutVoter : [...withoutVoter, voterUid],
+      };
+    }),
+  };
+}
+
