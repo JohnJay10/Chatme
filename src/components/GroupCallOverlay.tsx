@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
+  BarChart3,
   Captions,
   Check,
   Circle,
+  Clock,
   Copy,
   Eraser,
   FileText,
@@ -17,12 +19,14 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  MoreHorizontal,
   MousePointerClick,
   PenTool,
   PhoneOff,
   Pin,
   Settings,
   Smile,
+  Sparkles,
   Square,
   Users,
   Video,
@@ -38,10 +42,78 @@ import {
   createEmptyMeetingRoomState,
   formatMeetingCode,
   formatMeetingDuration,
+  getMeetingJoinWindowStatus,
+  resolveJoinedParticipantUids,
   type GroupCallRecord,
   type MeetingRoomLiveState,
   type WorkspaceMember,
 } from '../lib/enterpriseLogic';
+import { getCallTimeLimitStatus, type PlanTier } from '../lib/saasPlans';
+import {
+  assembleSdpChunk,
+  formatPeerConnectionLabel,
+  parseIceCandidatesPayload,
+  shouldInitiatePeerOffer,
+  splitSdpIntoChunks,
+  type MeetingSignalEnvelope,
+} from '../lib/meetingMesh';
+
+const FALLBACK_RTC_CONFIG: RTCConfiguration = {
+  iceCandidatePoolSize: 4,
+  iceServers: [
+    {
+      urls: [
+        'stun:stun.l.google.com:19302',
+        'stun:stun1.l.google.com:19302',
+        'stun:stun2.l.google.com:19302',
+      ],
+    },
+  ],
+};
+
+function StreamVideo({
+  stream,
+  muted = false,
+  mirror = false,
+  contain = false,
+  blur = false,
+}: {
+  stream: MediaStream;
+  muted?: boolean;
+  mirror?: boolean;
+  contain?: boolean;
+  blur?: boolean;
+}) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    void el.play().catch(() => undefined);
+  }, [stream]);
+  return (
+    <video
+      ref={ref}
+      autoPlay
+      playsInline
+      muted={muted}
+      className={`w-full h-full ${contain ? 'object-contain bg-black' : 'object-cover'} ${
+        mirror ? 'scale-x-[-1]' : ''
+      } ${blur ? 'blur-[2px] brightness-95' : ''} transition-[filter] duration-200`}
+    />
+  );
+}
+
+function RemoteAudioElement({ stream }: { stream: MediaStream }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    void el.play().catch(() => undefined);
+  }, [stream]);
+  return <audio ref={ref} autoPlay playsInline className="hidden" />;
+}
 
 type CoScreenTool = 'pointer' | 'pen' | 'note';
 type MeetingLayout = 'gallery' | 'speaker';
@@ -80,7 +152,15 @@ interface GroupCallOverlayProps {
   remoteStrokesJson?: string;
   remotePinsJson?: string;
   roomState?: MeetingRoomLiveState;
+  joinedParticipantUids?: string[];
+  scheduledStartIso?: string;
+  planTier?: PlanTier;
+  rtcConfig?: RTCConfiguration;
+  incomingSignals?: MeetingSignalEnvelope[];
   isInitiator?: boolean;
+  onConfirmJoin?: () => void;
+  onUpgradeClick?: (reason?: string) => void;
+  onCallExpired?: (callTitle: string, limitMinutes: number) => void;
   onSyncCoScreen?: (patch: {
     coControlGranted?: boolean;
     strokesJson?: string;
@@ -90,6 +170,10 @@ interface GroupCallOverlayProps {
   onSendMeetingChat?: (body: string) => void;
   onToggleRaiseHand?: (raised: boolean) => void;
   onSendReaction?: (emoji: string) => void;
+  onSyncMediaStatus?: (status: { muted: boolean; videoOff: boolean; sharingScreen: boolean }) => void;
+  onCreatePoll?: (question: string, options: string[]) => void;
+  onVotePoll?: (pollId: string, optionId: string) => void;
+  onSendSignal?: (signal: Omit<MeetingSignalEnvelope, 'id' | 'callId' | 'fromUid' | 'createdAt'>) => void;
   onUpdateMeetingControls?: (patch: {
     locked?: boolean;
     waitingRoomEnabled?: boolean;
@@ -136,12 +220,24 @@ export function GroupCallOverlay({
   remoteStrokesJson,
   remotePinsJson,
   roomState,
+  joinedParticipantUids,
+  scheduledStartIso,
+  planTier = 'free',
+  rtcConfig,
+  incomingSignals = [],
   isInitiator = false,
+  onConfirmJoin,
+  onUpgradeClick,
+  onCallExpired,
   onSyncCoScreen,
   onToggleScreenShare,
   onSendMeetingChat,
   onToggleRaiseHand,
   onSendReaction,
+  onSyncMediaStatus,
+  onCreatePoll,
+  onVotePoll,
+  onSendSignal,
   onUpdateMeetingControls,
   onSaveMeetingNotes,
   onEndCall,
@@ -160,6 +256,7 @@ export function GroupCallOverlay({
   const [lastSeenChatCount, setLastSeenChatCount] = useState(0);
   const [reactionsMenuOpen, setReactionsMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -208,12 +305,67 @@ export function GroupCallOverlay({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const manuallyHidCoScreenRef = useRef(false);
   const lastMuteAllSeqRef = useRef(0);
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const iceBatchRef = useRef<Map<string, { timer: number; list: RTCIceCandidateInit[] }>>(new Map());
+  const sdpBuffersRef = useRef<Map<string, { total: number; parts: Map<number, string>; updatedAt: number }>>(new Map());
+  const seenSignalsRef = useRef<Set<string>>(new Set());
+  const onSendSignalRef = useRef(onSendSignal);
+  onSendSignalRef.current = onSendSignal;
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [peerStates, setPeerStates] = useState<Record<string, RTCPeerConnectionState>>({});
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const expiredCallIdRef = useRef<string | null>(null);
+  const confirmedJoinCallIdRef = useRef<string | null>(null);
 
   const isHostOrCoHost = isInitiator || safeRoom.coHostUids.includes(currentUid);
   const isRaisedHand = safeRoom.raisedHandUids.includes(currentUid);
   const codeSourceId = meetingId || call?.id || 'meeting';
   const meetingCode = useMemo(() => formatMeetingCode(codeSourceId), [codeSourceId]);
   const joinUrl = useMemo(() => buildMeetingJoinUrl(codeSourceId), [codeSourceId]);
+
+  const replaceOutgoingVideoTrack = (track: MediaStreamTrack | null) => {
+    for (const pc of peersRef.current.values()) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender && track) {
+        void sender.replaceTrack(track).catch(() => undefined);
+      } else if (!sender && track && localStreamRef.current) {
+        try {
+          pc.addTrack(track, localStreamRef.current);
+        } catch {
+          // Ignore duplicate track errors
+        }
+      }
+    }
+  };
+
+  const replaceOutgoingAudioTrack = (track: MediaStreamTrack | null) => {
+    for (const pc of peersRef.current.values()) {
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender && track) {
+        void sender.replaceTrack(track).catch(() => undefined);
+      }
+    }
+  };
+
+  const closeAllPeers = (sendBye = false) => {
+    if (sendBye) {
+      onSendSignalRef.current?.({ toUid: '*', signalType: 'bye' });
+    }
+    for (const batch of iceBatchRef.current.values()) {
+      window.clearTimeout(batch.timer);
+    }
+    iceBatchRef.current.clear();
+    for (const pc of peersRef.current.values()) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      pc.close();
+    }
+    peersRef.current.clear();
+    sdpBuffersRef.current.clear();
+    setRemoteStreams({});
+    setPeerStates({});
+  };
 
   // Helper to stop tracks safely
   const stopLocalMedia = () => {
@@ -234,6 +386,8 @@ export function GroupCallOverlay({
     if (stream) {
       stream.getTracks().forEach((track) => track.stop());
       screenStreamRef.current = null;
+      const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+      replaceOutgoingVideoTrack(camTrack);
       if (notify && onToggleScreenShare) onToggleScreenShare(false);
     }
     setScreenStream(null);
@@ -287,6 +441,11 @@ export function GroupCallOverlay({
       stream.getVideoTracks().forEach((t) => {
         t.enabled = !videoOff;
       });
+      // Seamlessly switch live WebRTC peer tracks to the newly selected device
+      if (!screenStreamRef.current) {
+        replaceOutgoingVideoTrack(stream.getVideoTracks()[0] || null);
+      }
+      replaceOutgoingAudioTrack(stream.getAudioTracks()[0] || null);
       if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
         const list = await navigator.mediaDevices.enumerateDevices();
         setAudioDevices(list.filter((d) => d.kind === 'audioinput'));
@@ -318,9 +477,13 @@ export function GroupCallOverlay({
       if (onToggleScreenShare) onToggleScreenShare(true);
       const [track] = stream.getVideoTracks();
       if (track) {
+        // Broadcast live shared screen to every connected WebRTC participant
+        replaceOutgoingVideoTrack(track);
         track.addEventListener('ended', () => {
           screenStreamRef.current = null;
           setScreenStream(null);
+          const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+          replaceOutgoingVideoTrack(camTrack);
           if (onToggleScreenShare) onToggleScreenShare(false);
         });
       }
@@ -461,6 +624,7 @@ export function GroupCallOverlay({
     setSideTab(null);
     setReactionsMenuOpen(false);
     setSettingsOpen(false);
+    setMoreMenuOpen(false);
     setPinnedUid(null);
     setCoControlGranted(Boolean(remoteCoControlGranted));
     setCoScreenOpen(
@@ -567,19 +731,48 @@ export function GroupCallOverlay({
     }
   }, [screenStream, coScreenOpen]);
 
-  // Elapsed meeting timer & recording timer
+  // Elapsed meeting timer, live clock for start-time gating & 45-min Starter expiration, and recording timer
   useEffect(() => {
-    if (!call || inLobby) return;
-    const updateElapsed = () => {
+    if (!call) return;
+    const tick = () => {
+      const now = Date.now();
+      setClockMs(now);
       const startMs = Date.parse(call.startedAt);
       setElapsedSec(
-        Number.isNaN(startMs) ? 0 : Math.max(0, Math.floor((Date.now() - startMs) / 1000)),
+        Number.isNaN(startMs) ? 0 : Math.max(0, Math.floor((now - startMs) / 1000)),
       );
     };
-    updateElapsed();
-    const timer = window.setInterval(updateElapsed, 1000);
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [call, inLobby]);
+  }, [call]);
+
+  // Reset per-call confirm-join & expiration guards when call changes
+  useEffect(() => {
+    expiredCallIdRef.current = null;
+    confirmedJoinCallIdRef.current = null;
+    if (call && skipLobby) {
+      confirmedJoinCallIdRef.current = call.id;
+      onConfirmJoin?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id]);
+
+  // Automatically expire calls when the workspace plan's max duration is reached (e.g. 45 min on Starter)
+  useEffect(() => {
+    if (!call) return;
+    const limitStatus = getCallTimeLimitStatus(call.startedAt, planTier, clockMs);
+    if (limitStatus.expired && expiredCallIdRef.current !== call.id) {
+      expiredCallIdRef.current = call.id;
+      closeAllPeers(true);
+      stopLocalMedia();
+      stopScreenShare(false);
+      stopRecording();
+      stopCaptions();
+      onCallExpired?.(call.title, limitStatus.limitMinutes || 45);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id, planTier, clockMs]);
 
   useEffect(() => {
     if (!isRecording) return;
@@ -597,6 +790,11 @@ export function GroupCallOverlay({
       if (k === 'm') setMuted((m) => !m);
       if (k === 'v') setVideoOff((v) => !v);
       if (k === 'h' && onToggleRaiseHand) onToggleRaiseHand(!isRaisedHand);
+      if (k === 'escape') {
+        setMoreMenuOpen(false);
+        setReactionsMenuOpen(false);
+        setSettingsOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -659,6 +857,10 @@ export function GroupCallOverlay({
     if (waitingForAdmission && safeRoom.admittedUids.includes(currentUid)) {
       setWaitingForAdmission(false);
       setInLobby(false);
+      if (confirmedJoinCallIdRef.current !== call.id) {
+        confirmedJoinCallIdRef.current = call.id;
+        onConfirmJoin?.();
+      }
     }
     if (safeRoom.removedUids.includes(currentUid)) {
       stopLocalMedia();
@@ -669,6 +871,210 @@ export function GroupCallOverlay({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [safeRoom.admittedUids, safeRoom.removedUids, waitingForAdmission, isHostOrCoHost, currentUid]);
+
+  // Sync local mic/camera/screen status to all other participants in real time
+  useEffect(() => {
+    if (!call || inLobby) return;
+    onSyncMediaStatus?.({
+      muted,
+      videoOff,
+      sharingScreen: Boolean(screenStream),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id, inLobby, muted, videoOff, Boolean(screenStream)]);
+
+  // Real WebRTC Mesh peer connection builder
+  const getOrCreatePeer = (remoteUid: string): RTCPeerConnection | null => {
+    if (!remoteUid || remoteUid === currentUid || typeof RTCPeerConnection === 'undefined') {
+      return null;
+    }
+    const existing = peersRef.current.get(remoteUid);
+    if (existing && existing.connectionState !== 'closed') return existing;
+
+    const pc = new RTCPeerConnection(rtcConfig || FALLBACK_RTC_CONFIG);
+    peersRef.current.set(remoteUid, pc);
+
+    // Attach active local audio + video (screen share overrides camera track while presenting)
+    const activeAudio = localStreamRef.current?.getAudioTracks()[0];
+    const activeVideo =
+      screenStreamRef.current?.getVideoTracks()[0] || localStreamRef.current?.getVideoTracks()[0];
+    if (activeAudio && localStreamRef.current) {
+      pc.addTrack(activeAudio, localStreamRef.current);
+    }
+    if (activeVideo) {
+      pc.addTrack(activeVideo, screenStreamRef.current || localStreamRef.current || new MediaStream([activeVideo]));
+    }
+
+    pc.ontrack = (ev) => {
+      const stream = ev.streams[0] || new MediaStream([ev.track]);
+      setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
+    };
+
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState;
+      setPeerStates((prev) => ({ ...prev, [remoteUid]: st }));
+      if (st === 'closed' || st === 'failed') {
+        if (st === 'closed') {
+          setRemoteStreams((prev) => {
+            const next = { ...prev };
+            delete next[remoteUid];
+            return next;
+          });
+        }
+      }
+    };
+
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate || !ev.candidate.candidate) return;
+      const candInit: RTCIceCandidateInit = {
+        candidate: ev.candidate.candidate,
+        sdpMid: ev.candidate.sdpMid ?? null,
+        sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
+      };
+      const cur = iceBatchRef.current.get(remoteUid);
+      if (cur) {
+        cur.list.push(candInit);
+      } else {
+        const list = [candInit];
+        const timer = window.setTimeout(() => {
+          const flushed = iceBatchRef.current.get(remoteUid);
+          iceBatchRef.current.delete(remoteUid);
+          if (flushed && flushed.list.length > 0) {
+            onSendSignalRef.current?.({
+              toUid: remoteUid,
+              signalType: 'ice',
+              data: JSON.stringify(flushed.list.slice(0, 14)),
+            });
+          }
+        }, 320);
+        iceBatchRef.current.set(remoteUid, { timer, list });
+      }
+    };
+
+    return pc;
+  };
+
+  const sendSdpParts = (toUid: string, kind: 'offer_part' | 'answer_part', sdp: string) => {
+    const sdpId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const chunks = splitSdpIntoChunks(sdp);
+    chunks.forEach((chunk, idx) => {
+      onSendSignalRef.current?.({
+        toUid,
+        signalType: kind,
+        sdpId,
+        partIndex: idx,
+        totalParts: chunks.length,
+        data: chunk,
+      });
+    });
+  };
+
+  // Announce presence into the WebRTC mesh when entering the live studio
+  useEffect(() => {
+    if (!call || inLobby) {
+      closeAllPeers(false);
+      return;
+    }
+    seenSignalsRef.current.clear();
+    onSendSignalRef.current?.({ toUid: '*', signalType: 'hello' });
+    return () => {
+      closeAllPeers(true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id, inLobby]);
+
+  // Process incoming WebRTC signaling envelopes for this active meeting
+  useEffect(() => {
+    if (!call || inLobby || incomingSignals.length === 0) return;
+    const nowMs = Date.now();
+    for (const sig of incomingSignals) {
+      if (sig.callId !== call.id) continue;
+      if (sig.fromUid === currentUid) continue;
+      if (sig.toUid !== '*' && sig.toUid !== currentUid) continue;
+      if (seenSignalsRef.current.has(sig.id)) continue;
+      const sigAge = nowMs - Date.parse(sig.createdAt || '');
+      if (Number.isFinite(sigAge) && sigAge > 90_000) continue;
+      seenSignalsRef.current.add(sig.id);
+
+      if (sig.signalType === 'hello') {
+        const pc = getOrCreatePeer(sig.fromUid);
+        if (pc && shouldInitiatePeerOffer(currentUid, sig.fromUid)) {
+          void pc
+            .createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
+            .then(async (offer) => {
+              await pc.setLocalDescription(offer);
+              if (offer.sdp) sendSdpParts(sig.fromUid, 'offer_part', offer.sdp);
+            })
+            .catch(() => undefined);
+        } else {
+          // Reply with hello so the smaller-UID peer initiates the offer
+          onSendSignalRef.current?.({ toUid: sig.fromUid, signalType: 'hello' });
+        }
+      } else if (sig.signalType === 'offer_part' && sig.sdpId && typeof sig.partIndex === 'number' && typeof sig.totalParts === 'number') {
+        const fullSdp = assembleSdpChunk(
+          sdpBuffersRef.current,
+          sig.sdpId,
+          sig.partIndex,
+          sig.totalParts,
+          sig.data || '',
+        );
+        if (fullSdp) {
+          const pc = getOrCreatePeer(sig.fromUid);
+          if (pc) {
+            void pc
+              .setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: fullSdp }))
+              .then(() => pc.createAnswer())
+              .then(async (answer) => {
+                await pc.setLocalDescription(answer);
+                if (answer.sdp) sendSdpParts(sig.fromUid, 'answer_part', answer.sdp);
+              })
+              .catch(() => undefined);
+          }
+        }
+      } else if (sig.signalType === 'answer_part' && sig.sdpId && typeof sig.partIndex === 'number' && typeof sig.totalParts === 'number') {
+        const fullSdp = assembleSdpChunk(
+          sdpBuffersRef.current,
+          sig.sdpId,
+          sig.partIndex,
+          sig.totalParts,
+          sig.data || '',
+        );
+        if (fullSdp) {
+          const pc = peersRef.current.get(sig.fromUid);
+          if (pc && pc.signalingState === 'have-local-offer') {
+            void pc
+              .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: fullSdp }))
+              .catch(() => undefined);
+          }
+        }
+      } else if (sig.signalType === 'ice') {
+        const pc = getOrCreatePeer(sig.fromUid);
+        if (pc) {
+          const candidates = parseIceCandidatesPayload(sig.data);
+          for (const cand of candidates) {
+            void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          }
+        }
+      } else if (sig.signalType === 'bye') {
+        const pc = peersRef.current.get(sig.fromUid);
+        if (pc) {
+          pc.close();
+          peersRef.current.delete(sig.fromUid);
+        }
+        setRemoteStreams((prev) => {
+          const next = { ...prev };
+          delete next[sig.fromUid];
+          return next;
+        });
+        setPeerStates((prev) => {
+          const next = { ...prev };
+          delete next[sig.fromUid];
+          return next;
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingSignals, call?.id, inLobby, currentUid]);
 
   // Track unread chat when chat drawer closed
   useEffect(() => {
@@ -682,7 +1088,13 @@ export function GroupCallOverlay({
 
   if (!call) return null;
 
-  const participantList = call.participantUids.map((uid) => {
+  const effectiveJoinedUids = resolveJoinedParticipantUids(
+    joinedParticipantUids,
+    call.participantUids,
+    currentUid,
+    inLobby,
+  );
+  const participantList = effectiveJoinedUids.map((uid) => {
     const found = members.find((m) => m.uid === uid);
     return {
       uid,
@@ -691,22 +1103,40 @@ export function GroupCallOverlay({
     };
   });
 
+  const joinWindow = scheduledStartIso
+    ? getMeetingJoinWindowStatus(scheduledStartIso, clockMs)
+    : null;
+  const limitStatus = getCallTimeLimitStatus(call.startedAt, planTier, clockMs);
+
   const requiresApproval =
     safeRoom.waitingRoomEnabled && !isHostOrCoHost && !safeRoom.admittedUids.includes(currentUid);
 
   const handleJoinFromLobby = () => {
+    if (joinWindow && !joinWindow.canJoin) return;
+    if (limitStatus.expired) {
+      onCallExpired?.(call.title, limitStatus.limitMinutes || 45);
+      return;
+    }
     if (requiresApproval) {
       setWaitingForAdmission(true);
       onUpdateMeetingControls?.({ waitingAddUid: currentUid });
       return;
     }
     setInLobby(false);
+    if (confirmedJoinCallIdRef.current !== call.id) {
+      confirmedJoinCallIdRef.current = call.id;
+      onConfirmJoin?.();
+    }
     if (initialScreenShare) {
       void startScreenShare();
     }
   };
 
   if (inLobby) {
+    const notStartedMessage =
+      joinWindow && !joinWindow.canJoin && joinWindow.startMs
+        ? `This meeting hasn't started yet. It opens ${new Date(joinWindow.startMs).toLocaleString()}.`
+        : null;
     return (
       <MeetingLobbyView
         title={call.title}
@@ -728,6 +1158,8 @@ export function GroupCallOverlay({
         isLocked={safeRoom.locked && !isHostOrCoHost}
         requiresApproval={requiresApproval}
         waitingForAdmission={waitingForAdmission}
+        notStartedMessage={notStartedMessage}
+        notStartedCountdown={joinWindow?.countdownLabel || null}
         onToggleMute={() => setMuted((m) => !m)}
         onToggleVideo={() => {
           const nextOff = !videoOff;
@@ -820,6 +1252,7 @@ export function GroupCallOverlay({
   };
 
   const handleLeave = () => {
+    closeAllPeers(true);
     stopLocalMedia();
     stopScreenShare(false);
     stopRecording();
@@ -854,12 +1287,27 @@ export function GroupCallOverlay({
     participantList.find((p) => p.uid === call.initiatorUid) ||
     participantList[0];
 
+  const remotePresenterUid =
+    safeRoom.presentingUid && safeRoom.presentingUid !== currentUid && remoteStreams[safeRoom.presentingUid]
+      ? safeRoom.presentingUid
+      : null;
+
   const renderTile = (p: { uid: string; name: string; role: string }, compact = false) => {
     const isMe = p.uid === currentUid;
     const isHost = p.uid === call.initiatorUid;
     const isCoHost = safeRoom.coHostUids.includes(p.uid);
     const handRaised = safeRoom.raisedHandUids.includes(p.uid);
     const isPinned = pinnedUid === p.uid;
+    const remoteMedia = safeRoom.mediaStates[p.uid];
+    const remoteStream = !isMe ? remoteStreams[p.uid] : undefined;
+    const hasRemoteVideo = Boolean(
+      remoteStream &&
+        remoteStream.getVideoTracks().some((t) => t.readyState === 'live') &&
+        !remoteMedia?.videoOff,
+    );
+    const effectiveMuted = isMe ? muted : Boolean(remoteMedia?.muted);
+    const connState = !isMe ? peerStates[p.uid] : undefined;
+    const connLabel = connState ? formatPeerConnectionLabel(connState) : '';
     const speaking = isMe && !muted && audioLevel > 0.2;
 
     return (
@@ -875,25 +1323,40 @@ export function GroupCallOverlay({
             : 'border-slate-800'
         }`}
       >
-        {isMe && hasLocalVideo ? (
-          <video
-            ref={localVideoRef}
-            autoPlay
-            playsInline
+        {isMe && hasLocalVideo && localStream ? (
+          <StreamVideo stream={localStream} muted mirror blur={blurEnabled} />
+        ) : hasRemoteVideo && remoteStream ? (
+          <StreamVideo
+            stream={remoteStream}
             muted
-            className={`w-full h-full object-cover scale-x-[-1] transition-[filter] duration-200 ${
-              blurEnabled ? 'blur-[2px] brightness-95' : ''
-            }`}
+            contain={Boolean(remoteMedia?.sharingScreen)}
           />
         ) : (
           <div className="flex flex-col items-center justify-center gap-2 p-3">
             <Avatar name={p.name} size={compact ? 'sm' : 'lg'} online />
             {!compact && (
               <span className="text-xs text-slate-400 capitalize">
-                {isMe && videoOff ? 'Camera off' : isHost ? 'Host' : isCoHost ? 'Co-host' : p.role}
+                {isMe && videoOff
+                  ? 'Camera off'
+                  : remoteMedia?.sharingScreen
+                  ? 'Presenting'
+                  : isHost
+                  ? 'Host'
+                  : isCoHost
+                  ? 'Co-host'
+                  : p.role}
+                {!isMe && connLabel && connLabel !== 'Connected' ? ` · ${connLabel}` : ''}
               </span>
             )}
           </div>
+        )}
+
+        {/* Top left live presenter indicator */}
+        {remoteMedia?.sharingScreen && !compact && (
+          <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-emerald-600/90 text-[10px] font-semibold text-white inline-flex items-center gap-1 shadow">
+            <Monitor className="w-3 h-3" />
+            Presenting
+          </span>
         )}
 
         {/* Top right hand & pin controls */}
@@ -928,7 +1391,7 @@ export function GroupCallOverlay({
             {p.name}
             {isMe ? ' (You)' : ''}
           </span>
-          {isMe && muted && (
+          {effectiveMuted && (
             <MicOff className="w-3.5 h-3.5 text-red-400 shrink-0" aria-label="Muted" />
           )}
         </div>
@@ -971,6 +1434,21 @@ export function GroupCallOverlay({
           <span className="text-xs font-mono text-slate-300 tabular-nums whitespace-nowrap">
             {formatMeetingDuration(elapsedSec)}
           </span>
+          {limitStatus.hasLimit && (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 text-xs font-mono font-semibold tabular-nums whitespace-nowrap ${
+                limitStatus.warningLevel === 'final' || limitStatus.warningLevel === 'expired'
+                  ? 'text-rose-400'
+                  : limitStatus.warningLevel === 'soon'
+                  ? 'text-amber-300'
+                  : 'text-slate-400'
+              }`}
+              title="Remaining time on Starter plan"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              {limitStatus.formattedRemaining} left
+            </span>
+          )}
           {isRecording && (
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-400 tabular-nums whitespace-nowrap">
               <Circle className="w-2.5 h-2.5 fill-red-500 text-red-500" />
@@ -986,6 +1464,20 @@ export function GroupCallOverlay({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {limitStatus.hasLimit && onUpgradeClick && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpgradeClick(
+                  `Starter plan calls are limited to ${limitStatus.limitMinutes} minutes (${limitStatus.formattedRemaining} remaining). Upgrade for unlimited calls.`,
+                )
+              }
+              className="hidden md:inline-flex h-8 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-xs font-semibold text-blue-200 items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Upgrade
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setLayout((l) => (l === 'gallery' ? 'speaker' : 'gallery'))}
@@ -1005,6 +1497,38 @@ export function GroupCallOverlay({
           </button>
         </div>
       </header>
+
+      {/* Starter Plan Expiration Warning Banner (<= 10m remaining) */}
+      {(limitStatus.warningLevel === 'soon' || limitStatus.warningLevel === 'final') && (
+        <div
+          role="status"
+          className={`px-4 py-2 text-xs font-medium flex items-center justify-between gap-3 shrink-0 ${
+            limitStatus.warningLevel === 'final'
+              ? 'bg-rose-600/20 border-b border-rose-500/40 text-rose-100'
+              : 'bg-amber-500/15 border-b border-amber-400/30 text-amber-100'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate tabular-nums">
+              Starter plan call ends in <strong>{limitStatus.formattedRemaining}</strong> ({limitStatus.limitMinutes}-minute limit).
+            </span>
+          </span>
+          {onUpgradeClick && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpgradeClick(
+                  `Your Starter meeting has ${limitStatus.formattedRemaining} remaining. Upgrade to Pro for unlimited meetings.`,
+                )
+              }
+              className="h-7 px-3 rounded-lg bg-white text-slate-900 hover:bg-slate-100 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Upgrade
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Content Area + Optional Right Panel */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -1305,8 +1829,11 @@ export function GroupCallOverlay({
             pinnedUid={pinnedUid}
             onPinUid={setPinnedUid}
             roomState={safeRoom}
+            peerStates={peerStates}
             unreadChatCount={unreadChatCount}
             onSendChat={(body) => onSendMeetingChat?.(body)}
+            onCreatePoll={(question, options) => onCreatePoll?.(question, options)}
+            onVotePoll={(pollId, optionId) => onVotePoll?.(pollId, optionId)}
             onMuteAll={() => {
               const nextSeq = safeRoom.muteAllSeq + 1;
               lastMuteAllSeqRef.current = nextSeq;
@@ -1338,10 +1865,10 @@ export function GroupCallOverlay({
       </div>
 
       {/* Bottom Meeting Control Bar */}
-      <footer className="px-3 sm:px-5 py-3 border-t border-slate-800/80 bg-[#0B1018] flex items-center justify-between gap-2 shrink-0 relative">
-        {/* Popovers: Settings & Reactions */}
+      <footer className="px-2 sm:px-5 py-3 border-t border-slate-800/80 bg-[#0B1018] flex items-center justify-between gap-1 sm:gap-2 shrink-0 relative">
+        {/* Popovers: Settings, Reactions & Mobile More */}
         {settingsOpen && (
-          <div className="absolute bottom-[70px] left-4 w-72 rounded-2xl bg-[#131A26] border border-slate-700 p-3.5 shadow-2xl space-y-3 z-30">
+          <div className="absolute bottom-[70px] left-2 sm:left-4 w-72 max-w-[calc(100vw-1rem)] rounded-2xl bg-[#131A26] border border-slate-700 p-3.5 shadow-2xl space-y-3 z-30">
             <div className="flex items-center justify-between">
               <p className="text-xs font-bold text-white">Audio &amp; video settings</p>
               <button
@@ -1425,14 +1952,171 @@ export function GroupCallOverlay({
           </div>
         )}
 
+        {moreMenuOpen && (
+          <div
+            role="menu"
+            aria-label="More meeting controls"
+            className="sm:hidden absolute bottom-[70px] inset-x-2 rounded-2xl bg-[#131A26] border border-slate-700 p-3 shadow-2xl space-y-2.5 z-30"
+          >
+            <div className="flex items-center justify-between px-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                React
+              </p>
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close more controls"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-1 pb-2 border-b border-slate-800">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    onSendReaction?.(emoji);
+                    setMoreMenuOpen(false);
+                  }}
+                  className="h-9 flex-1 rounded-xl bg-[#0B1018] hover:bg-slate-700 text-lg inline-flex items-center justify-center cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  if (screenStream) stopScreenShare(true);
+                  else void startScreenShare();
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  screenStream ? 'bg-emerald-600 text-white' : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                {screenStream ? <MonitorOff className="w-4 h-4 shrink-0" /> : <Monitor className="w-4 h-4 shrink-0" />}
+                <span className="truncate">{screenStream ? 'Stop share' : 'Share screen'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setCoScreenOpen((v) => {
+                    manuallyHidCoScreenRef.current = v;
+                    return !v;
+                  });
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  coScreenOpen ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                <PenTool className="w-4 h-4 shrink-0" />
+                <span className="truncate">Whiteboard</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setSideTab((t) => (t === 'polls' ? null : 'polls'));
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  sideTab === 'polls' ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                <BarChart3 className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  Polls{safeRoom.polls.length > 0 ? ` (${safeRoom.polls.length})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setSideTab((t) => (t === 'notes' ? null : 'notes'));
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  sideTab === 'notes' ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span className="truncate">Notes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  toggleCaptions();
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  captionsOn ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                <Captions className="w-4 h-4 shrink-0" />
+                <span className="truncate">{captionsOn ? 'Captions on' : 'Captions'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  toggleRecording();
+                }}
+                className={`h-10 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                  isRecording
+                    ? 'bg-red-600/20 border border-red-500/40 text-red-300'
+                    : 'bg-[#1C2536] text-slate-100 hover:bg-[#253147]'
+                }`}
+              >
+                {isRecording ? (
+                  <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+                ) : (
+                  <Circle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                )}
+                <span className="truncate">{isRecording ? 'Stop rec' : 'Record'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="h-10 px-3 rounded-xl bg-[#1C2536] hover:bg-[#253147] text-slate-100 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer col-span-2"
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+                <span className="truncate">Audio &amp; video settings</span>
+              </button>
+              {isInitiator && onEndCallForAll && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    closeAllPeers(true);
+                    stopLocalMedia();
+                    stopScreenShare(false);
+                    stopRecording();
+                    stopCaptions();
+                    onEndCallForAll();
+                  }}
+                  className="h-10 px-3 rounded-xl bg-red-950 border border-red-500/40 text-red-100 hover:bg-red-900 text-xs font-semibold inline-flex items-center justify-center cursor-pointer col-span-2"
+                >
+                  End meeting for all
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Left: Core AV */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setMuted((m) => !m)}
             aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
             title="Mute / Unmute (M)"
-            className={`h-11 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            className={`h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               muted ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-[#1C2536] hover:bg-[#253147] text-white'
             }`}
           >
@@ -1451,7 +2135,7 @@ export function GroupCallOverlay({
             }}
             aria-label={videoOff ? 'Turn camera on' : 'Turn camera off'}
             title="Camera on / off (V)"
-            className={`h-11 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+            className={`h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-3.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               videoOff ? 'bg-red-600 hover:bg-red-700 text-white' : 'bg-[#1C2536] hover:bg-[#253147] text-white'
             }`}
           >
@@ -1461,7 +2145,11 @@ export function GroupCallOverlay({
 
           <button
             type="button"
-            onClick={() => setSettingsOpen((v) => !v)}
+            onClick={() => {
+              setReactionsMenuOpen(false);
+              setMoreMenuOpen(false);
+              setSettingsOpen((v) => !v);
+            }}
             aria-label="Audio and video settings"
             className="hidden sm:inline-flex h-11 w-11 rounded-xl bg-[#131A26] hover:bg-[#1C2536] text-slate-300 hover:text-white items-center justify-center cursor-pointer"
           >
@@ -1470,12 +2158,12 @@ export function GroupCallOverlay({
         </div>
 
         {/* Center: Collaboration Tools */}
-        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => (screenStream ? stopScreenShare(true) : void startScreenShare())}
             aria-label={screenStream ? 'Stop sharing screen' : 'Share screen'}
-            className={`h-11 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`hidden sm:inline-flex h-11 px-3 rounded-xl text-xs font-semibold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               screenStream ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
             }`}
           >
@@ -1492,7 +2180,7 @@ export function GroupCallOverlay({
               })
             }
             aria-label={coScreenOpen ? 'Hide whiteboard' : 'Open whiteboard'}
-            className={`h-11 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`hidden sm:inline-flex h-11 px-3 rounded-xl text-xs font-semibold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               coScreenOpen ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
             }`}
           >
@@ -1505,7 +2193,7 @@ export function GroupCallOverlay({
             onClick={() => onToggleRaiseHand?.(!isRaisedHand)}
             aria-label={isRaisedHand ? 'Lower hand' : 'Raise hand'}
             title="Raise hand (H)"
-            className={`h-11 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
               isRaisedHand ? 'bg-amber-500 text-slate-950 hover:bg-amber-400' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
             }`}
           >
@@ -1515,9 +2203,13 @@ export function GroupCallOverlay({
 
           <button
             type="button"
-            onClick={() => setReactionsMenuOpen((v) => !v)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setMoreMenuOpen(false);
+              setReactionsMenuOpen((v) => !v);
+            }}
             aria-label="Send reaction"
-            className="h-11 px-3 rounded-xl bg-[#1C2536] hover:bg-[#253147] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="hidden sm:inline-flex h-11 px-3 rounded-xl bg-[#1C2536] hover:bg-[#253147] text-white text-xs font-semibold items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Smile className="w-4 h-4" />
             <span className="hidden lg:inline">React</span>
@@ -1546,15 +2238,32 @@ export function GroupCallOverlay({
             {isRecording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Circle className="w-3.5 h-3.5 text-red-400" />}
             <span className="hidden xl:inline">{isRecording ? 'Stop' : 'Record'}</span>
           </button>
+
+          {/* Mobile More trigger */}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(false);
+              setReactionsMenuOpen(false);
+              setMoreMenuOpen((v) => !v);
+            }}
+            aria-label="More meeting controls"
+            aria-expanded={moreMenuOpen}
+            className={`sm:hidden h-10 w-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center cursor-pointer shrink-0 ${
+              moreMenuOpen ? 'bg-blue-600 text-white' : 'bg-[#1C2536] hover:bg-[#253147] text-white'
+            }`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
         </div>
 
         {/* Right: Panels & Leave */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setSideTab((t) => (t === 'people' ? null : 'people'))}
             aria-label="Toggle participants panel"
-            className={`h-11 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               sideTab === 'people' ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
             }`}
           >
@@ -1569,7 +2278,7 @@ export function GroupCallOverlay({
             type="button"
             onClick={() => setSideTab((t) => (t === 'chat' ? null : 'chat'))}
             aria-label="Toggle meeting chat"
-            className={`relative h-11 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`relative h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
               sideTab === 'chat' ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
             }`}
           >
@@ -1577,6 +2286,22 @@ export function GroupCallOverlay({
             {unreadChatCount > 0 && (
               <span className="text-[10px] font-bold text-blue-300 tabular-nums">
                 {unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSideTab((t) => (t === 'polls' ? null : 'polls'))}
+            aria-label="Toggle meeting polls"
+            className={`relative hidden sm:inline-flex h-11 px-3 rounded-xl text-xs font-semibold items-center gap-1.5 cursor-pointer ${
+              sideTab === 'polls' ? 'bg-blue-600 text-white' : 'bg-[#1C2536] text-white hover:bg-[#253147]'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            {safeRoom.polls.length > 0 && (
+              <span className="text-[10px] font-bold text-slate-300 tabular-nums">
+                {safeRoom.polls.length}
               </span>
             )}
           </button>
@@ -1596,7 +2321,7 @@ export function GroupCallOverlay({
             type="button"
             onClick={handleLeave}
             aria-label="Leave meeting"
-            className="h-11 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="h-10 w-10 sm:h-11 sm:w-auto px-0 sm:px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <PhoneOff className="w-4 h-4" />
             <span className="hidden sm:inline">Leave</span>
@@ -1606,6 +2331,7 @@ export function GroupCallOverlay({
             <button
               type="button"
               onClick={() => {
+                closeAllPeers(true);
                 stopLocalMedia();
                 stopScreenShare(false);
                 stopRecording();
@@ -1620,6 +2346,31 @@ export function GroupCallOverlay({
           )}
         </div>
       </footer>
+
+      {/* Dedicated hidden audio playback elements for every connected remote peer */}
+      {Object.entries(remoteStreams).map(([uid, stream]) => (
+        <RemoteAudioElement key={`audio_${uid}`} stream={stream} />
+      ))}
+
+      {/* Remote screen share spotlight banner */}
+      {remotePresenterUid && !coScreenOpen && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[72] px-3.5 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-semibold shadow-lg flex items-center gap-2">
+          <Monitor className="w-3.5 h-3.5" />
+          <span>
+            {participantList.find((p) => p.uid === remotePresenterUid)?.name || 'Participant'} is presenting
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPinnedUid(remotePresenterUid);
+              setLayout('speaker');
+            }}
+            className="underline hover:text-emerald-100 cursor-pointer"
+          >
+            Focus
+          </button>
+        </div>
+      )}
     </div>
   );
 }

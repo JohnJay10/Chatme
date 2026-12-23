@@ -31,6 +31,7 @@ import {
   getAnnouncementReadAnalytics,
   getDueFollowUpReminders,
   getDueScheduledMessages,
+  getMeetingJoinWindowStatus,
   getThreadReplies,
   isAlertUnreadForUser,
   isMemberAccessActive,
@@ -38,6 +39,7 @@ import {
   isTeamLiveEventMessage,
   parseSlashCommand,
   parseTeamLiveEvent,
+  resolveJoinedParticipantUids,
   searchSharedDocuments,
   toggleMemberInTeam,
   toggleTeamPollVote,
@@ -959,6 +961,49 @@ test('meeting studio helpers and live room state folding (chat, hands, reactions
       }),
       t: '2026-05-01T12:00:12Z',
     },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_media',
+        callId: 'mroom_1',
+        uid: 'u2',
+        muted: true,
+        videoOff: false,
+        sharingScreen: true,
+        updatedAt: '2026-05-01T12:00:15Z',
+      }),
+      t: '2026-05-01T12:00:15Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_poll',
+        callId: 'mroom_1',
+        poll: {
+          id: 'mp_1',
+          callId: 'mroom_1',
+          question: 'Ship today?',
+          options: [
+            { id: 'o1', text: 'Yes' },
+            { id: 'o2', text: 'Wait' },
+          ],
+          votes: {},
+          createdByUid: 'u1',
+          createdByName: 'John',
+          createdAt: '2026-05-01T12:00:16Z',
+        },
+      }),
+      t: '2026-05-01T12:00:16Z',
+    },
+    {
+      raw: encodeTeamLiveEvent({
+        kind: 'meeting_poll_vote',
+        callId: 'mroom_1',
+        pollId: 'mp_1',
+        optionId: 'o1',
+        voterUid: 'u2',
+        updatedAt: '2026-05-01T12:00:18Z',
+      }),
+      t: '2026-05-01T12:00:18Z',
+    },
   ];
   const parsedEvents = rawEvents
     .map((e) => ({ payload: parseTeamLiveEvent(e.raw || ''), createdAt: e.t }))
@@ -979,6 +1024,84 @@ test('meeting studio helpers and live room state folding (chat, hands, reactions
   assert.deepEqual(room.coHostUids, ['u2']);
   assert.equal(room.notes, 'Approved Q4 timeline');
   assert.deepEqual(room.actionItems, ['Send deck']);
+  assert.equal(room.presentingUid, 'u2');
+  assert.equal(room.mediaStates.u2.muted, true);
+  assert.equal(room.mediaStates.u2.sharingScreen, true);
+  assert.equal(room.polls.length, 1);
+  assert.equal(room.polls[0].votes.u2, 'o1');
+});
+
+test('meeting join window strictly blocks joining before scheduled start time', () => {
+  const startMs = Date.parse('2026-12-24T15:00:00.000Z');
+  const startIso = new Date(startMs).toISOString();
+
+  const twoHoursBefore = getMeetingJoinWindowStatus(startIso, startMs - 2 * 3600_000 - 15 * 60_000);
+  assert.equal(twoHoursBefore.canJoin, false);
+  assert.equal(twoHoursBefore.reason, 'not_started');
+  assert.equal(twoHoursBefore.countdownLabel, 'Starts in 2h 15m');
+
+  const tenSecBefore = getMeetingJoinWindowStatus(startIso, startMs - 10_000);
+  assert.equal(tenSecBefore.canJoin, false);
+  assert.equal(tenSecBefore.countdownLabel, 'Starts in 10s');
+
+  const exactStart = getMeetingJoinWindowStatus(startIso, startMs);
+  assert.equal(exactStart.canJoin, true);
+  assert.equal(exactStart.reason, 'open');
+});
+
+test('resolveJoinedParticipantUids shows only joined participants and lobby cancel does not end call', () => {
+  // While in lobby, only already-joined users appear (never unjoined invitees or self)
+  assert.deepEqual(
+    resolveJoinedParticipantUids([], ['u1', 'u2', 'u3'], 'u1', true),
+    [],
+  );
+  assert.deepEqual(
+    resolveJoinedParticipantUids(['u2'], ['u1', 'u2', 'u3'], 'u1', true),
+    ['u2'],
+  );
+  // Once inside live call, self + joined peers appear, never unjoined u3
+  assert.deepEqual(
+    resolveJoinedParticipantUids(['u2'], ['u1', 'u2', 'u3'], 'u1', false),
+    ['u2', 'u1'],
+  );
+
+  // Unjoined member cancelling lobby must not prematurely end an active room
+  const folded = foldTeamLiveEvents([
+    {
+      payload: {
+        kind: 'call',
+        call: {
+          id: 'c_lobby',
+          workspaceId: 'ws1',
+          teamId: 't1',
+          teamName: 'Ops',
+          title: 'Sync',
+          mode: 'VIDEO',
+          callType: 'VIDEO',
+          initiatorUid: 'u1',
+          initiatorName: 'Host',
+          participantUids: ['u1', 'u2', 'u3'],
+          activeParticipantUids: [],
+          status: 'ACTIVE',
+          coControlGranted: false,
+          startedAt: '2026-12-23T10:00:00Z',
+          updatedAt: '2026-12-23T10:00:00Z',
+        },
+      },
+      createdAt: '2026-12-23T10:00:00Z',
+    },
+    {
+      payload: {
+        kind: 'call_end',
+        callId: 'c_lobby',
+        endForAll: false,
+        uid: 'u2',
+        updatedAt: '2026-12-23T10:00:05Z',
+      },
+      createdAt: '2026-12-23T10:00:05Z',
+    },
+  ]);
+  assert.equal(folded.calls[0].status, 'ACTIVE');
 });
 
 

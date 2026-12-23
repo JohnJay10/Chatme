@@ -5,6 +5,7 @@ import healthHandler from './api/health.ts';
 import iceServersHandler from './api/ice-servers.ts';
 import sessionHandler from './api/session.ts';
 import aiSummaryHandler from './api/ai-summary.ts';
+import billingCheckoutHandler from './api/billing-checkout.ts';
 import v1PublicHandler from './api/v1-public.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -30,6 +31,10 @@ async function startServer() {
 
   app.post('/api/ai-summary', (req, res) => {
     void aiSummaryHandler(req, res);
+  });
+
+  app.post('/api/billing-checkout', (req, res) => {
+    void billingCheckoutHandler(req, res);
   });
 
   app.all('/api/v1/*', (req, res) => {

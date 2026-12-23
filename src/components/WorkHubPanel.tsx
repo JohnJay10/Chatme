@@ -26,6 +26,7 @@ import {
   buildMeetingIcsContent,
   buildMeetingJoinUrl,
   formatMeetingCode,
+  getMeetingJoinWindowStatus,
   searchSharedDocuments,
   type ApprovalRequest,
   type FollowUpReminder,
@@ -41,6 +42,7 @@ import {
   type WorkspaceMember,
   type WorkspaceTask,
 } from '../lib/enterpriseLogic';
+import { getPlanConfig, type PlanTier } from '../lib/saasPlans';
 
 export type WorkHubSubTab = 'tasks' | 'approvals' | 'docs' | 'meetings' | 'reminders' | 'calls';
 
@@ -107,6 +109,10 @@ interface WorkHubPanelProps {
   }) => void;
   onRsvpMeeting: (meetingId: string, status: RsvpStatus) => void;
   onJoinMeeting?: (meeting: MeetingItem) => void;
+  onStartInstantMeeting?: () => void;
+  onJoinByCodeOrLink?: (rawInput: string) => boolean | string;
+  planTier?: PlanTier;
+  onOpenBilling?: (reason?: string) => void;
   onPostMeetingNotesToChannel: (meetingId: string, notes: string, actionItems: string[]) => void;
   onSendScheduledNow: (schedId: string) => void;
   onCancelScheduled: (schedId: string) => void;
@@ -146,6 +152,10 @@ export function WorkHubPanel({
   onCreateMeeting,
   onRsvpMeeting,
   onJoinMeeting,
+  onStartInstantMeeting,
+  onJoinByCodeOrLink,
+  planTier = 'free',
+  onOpenBilling,
   onPostMeetingNotesToChannel,
   onSendScheduledNow,
   onCancelScheduled,
@@ -169,6 +179,17 @@ export function WorkHubPanel({
     }
     return Array.from(map.values());
   }, [currentUid, currentUserName, members, contacts]);
+
+  const [joinCodeDraft, setJoinCodeDraft] = useState('');
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (activeSubTab !== 'meetings') return;
+    setClockMs(Date.now());
+    const id = window.setInterval(() => setClockMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeSubTab]);
 
   // Task form state
   const [taskTitle, setTaskTitle] = useState('');
@@ -985,6 +1006,87 @@ export function WorkHubPanel({
         {/* MEETINGS */}
         {activeSubTab === 'meetings' && (
           <div className="max-w-3xl space-y-5">
+            {/* Instant Meeting & Join by Code Bar (Google Meet / Zoom style) */}
+            {(onStartInstantMeeting || onJoinByCodeOrLink) && (
+              <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                {onStartInstantMeeting && (
+                  <button
+                    type="button"
+                    onClick={onStartInstantMeeting}
+                    className="h-10 px-4 rounded-xl bg-[#0E4DA4] hover:bg-[#093575] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Video className="w-4 h-4" />
+                    New Instant Meeting
+                  </button>
+                )}
+                {onJoinByCodeOrLink && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = joinCodeDraft.trim();
+                      if (!val) return;
+                      const result = onJoinByCodeOrLink(val);
+                      if (result === true) {
+                        setJoinCodeDraft('');
+                        setJoinCodeError(null);
+                      } else if (typeof result === 'string') {
+                        setJoinCodeError(result);
+                      } else {
+                        setJoinCodeError('No meeting found for that code or link.');
+                      }
+                    }}
+                    className="flex-1 flex items-center gap-2 min-w-0"
+                  >
+                    <input
+                      type="text"
+                      value={joinCodeDraft}
+                      onChange={(e) => {
+                        setJoinCodeDraft(e.target.value);
+                        if (joinCodeError) setJoinCodeError(null);
+                      }}
+                      placeholder="Enter meeting code or paste invite link"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E4DA4]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!joinCodeDraft.trim()}
+                      className="h-10 px-4 rounded-xl border border-slate-200 bg-[#F5F8FC] hover:bg-[#EBF2FC] disabled:opacity-50 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Join
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+            {joinCodeError && (
+              <p className="text-xs font-medium text-rose-600 -mt-3 px-1">{joinCodeError}</p>
+            )}
+
+            {/* Plan limit summary bar */}
+            {onOpenBilling && (() => {
+              const plan = getPlanConfig(planTier);
+              return (
+                <div className="rounded-2xl bg-[#F5F8FC] border border-slate-200 px-4 py-3 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2 text-xs text-slate-700 min-w-0">
+                    <Clock className="w-4 h-4 text-[#0E4DA4] shrink-0" />
+                    <span className="truncate">
+                      <strong className="text-slate-900">{plan.name} plan:</strong>{' '}
+                      {plan.maxCallMinutes === null
+                        ? `Unlimited meetings · up to ${plan.maxParticipantsPerMeeting} participants`
+                        : `${plan.maxCallMinutes}-minute limit per call · up to ${plan.maxParticipantsPerMeeting} participants`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenBilling()}
+                    className="h-8 px-3 rounded-lg bg-white hover:bg-[#EBF2FC] border border-slate-200 text-[#0E4DA4] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {plan.maxCallMinutes === null ? 'Manage Plan' : 'Upgrade'}
+                  </button>
+                </div>
+              );
+            })()}
+
             <form onSubmit={handleMeetingSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
               <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <Calendar className="w-4 h-4 text-[#0E4DA4]" />
@@ -1052,6 +1154,7 @@ export function WorkHubPanel({
                   const notesVal = meetingNotesDraft[m.id] ?? m.notes;
                   const actionsVal = meetingActionsDraft[m.id] ?? m.actionItems.join('; ');
                   const hasChannel = channels.some((c) => c.id === m.channelId);
+                  const joinWindow = getMeetingJoinWindowStatus(m.startIso, clockMs);
 
                   return (
                     <div key={m.id} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
@@ -1069,11 +1172,30 @@ export function WorkHubPanel({
                           {onJoinMeeting && (
                             <button
                               type="button"
+                              disabled={!joinWindow.canJoin}
                               onClick={() => onJoinMeeting(m)}
-                              className="min-h-[36px] px-3.5 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
+                              title={
+                                joinWindow.canJoin
+                                  ? 'Join meeting'
+                                  : `Opens ${new Date(m.startIso).toLocaleString()}`
+                              }
+                              className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap ${
+                                joinWindow.canJoin
+                                  ? 'bg-[#0E4DA4] text-white hover:bg-[#093575] cursor-pointer'
+                                  : 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                              }`}
                             >
-                              <Video className="w-3.5 h-3.5" />
-                              Join Meeting
+                              {joinWindow.canJoin ? (
+                                <>
+                                  <Video className="w-3.5 h-3.5" />
+                                  Join Meeting
+                                </>
+                              ) : (
+                                <>
+                                  <Clock className="w-3.5 h-3.5" />
+                                  {joinWindow.countdownLabel}
+                                </>
+                              )}
                             </button>
                           )}
                           <button

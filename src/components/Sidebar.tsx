@@ -5,6 +5,7 @@ import {
   Building2,
   Check,
   Clock,
+  CreditCard,
   Hash,
   Lock,
   LogOut,
@@ -162,6 +163,8 @@ interface SidebarProps {
   onOpenSecurityModal: () => void;
   onOpenAdminConsole: () => void;
   onOpenIntegrations: () => void;
+  onOpenBilling?: () => void;
+  planLabel?: string;
   onLockNow: () => void;
 }
 
@@ -228,6 +231,8 @@ export function Sidebar({
   onOpenSecurityModal,
   onOpenAdminConsole,
   onOpenIntegrations,
+  onOpenBilling,
+  planLabel,
   onLockNow,
 }: SidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -1519,6 +1524,16 @@ export function Sidebar({
                   <Webhook className="w-3.5 h-3.5 text-[#0E4DA4]" />
                   Integrations
                 </button>
+                {onOpenBilling && (
+                  <button
+                    type="button"
+                    onClick={onOpenBilling}
+                    className="h-10 px-3 rounded-xl border border-[#0E4DA4]/30 bg-[#EBF2FC] text-xs font-semibold text-[#0E4DA4] hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{planLabel ? `Plan: ${planLabel}` : 'Plans & Billing'}</span>
+                  </button>
+                )}
                 {hasPinConfigured && (
                   <button
                     type="button"

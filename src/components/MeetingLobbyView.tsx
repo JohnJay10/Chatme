@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Lock,
   Mic,
@@ -34,6 +35,8 @@ interface MeetingLobbyViewProps {
   isLocked: boolean;
   requiresApproval: boolean;
   waitingForAdmission: boolean;
+  notStartedMessage?: string | null;
+  notStartedCountdown?: string | null;
   onToggleMute: () => void;
   onToggleVideo: () => void;
   onToggleBlur: () => void;
@@ -63,6 +66,8 @@ export function MeetingLobbyView({
   isLocked,
   requiresApproval,
   waitingForAdmission,
+  notStartedMessage,
+  notStartedCountdown,
   onToggleMute,
   onToggleVideo,
   onToggleBlur,
@@ -267,20 +272,29 @@ export function MeetingLobbyView({
               {agenda && <p className="text-xs text-slate-400 leading-relaxed">{agenda}</p>}
               <p className="text-xs text-slate-400 flex items-center justify-center lg:justify-start gap-1.5 tabular-nums pt-1">
                 <Users className="w-3.5 h-3.5 text-slate-500" />
-                {participantCount} participant{participantCount === 1 ? '' : 's'} invited
+                {participantCount === 0
+                  ? 'No one has joined yet'
+                  : `${participantCount} participant${participantCount === 1 ? '' : 's'} in call`}
                 <span aria-hidden="true">·</span>
                 <span>{meetingCode}</span>
               </p>
             </div>
 
-            {isLocked && (
+            {notStartedMessage && (
+              <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 flex items-center gap-2 text-left">
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>{notStartedMessage}</span>
+              </div>
+            )}
+
+            {isLocked && !notStartedMessage && (
               <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 flex items-center gap-2 text-left">
                 <Lock className="w-4 h-4 shrink-0" />
                 <span>The host locked this meeting. You can ask to be admitted once unlocked.</span>
               </div>
             )}
 
-            {requiresApproval && !isLocked && (
+            {requiresApproval && !isLocked && !notStartedMessage && (
               <div className="rounded-xl bg-blue-500/15 border border-blue-500/30 px-3.5 py-2.5 text-xs text-blue-200 flex items-center gap-2 text-left">
                 <Shield className="w-4 h-4 shrink-0" />
                 <span>
@@ -294,11 +308,13 @@ export function MeetingLobbyView({
             <div className="flex flex-col sm:flex-row lg:flex-col gap-2.5">
               <button
                 type="button"
-                disabled={waitingForAdmission || isLocked}
+                disabled={waitingForAdmission || isLocked || Boolean(notStartedMessage)}
                 onClick={onJoinNow}
-                className="h-12 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400 text-white text-sm font-semibold cursor-pointer transition-colors"
+                className="h-12 px-6 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400 text-white text-sm font-semibold cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
-                {waitingForAdmission
+                {notStartedMessage
+                  ? notStartedCountdown || 'Not started yet'
+                  : waitingForAdmission
                   ? 'Waiting to be admitted...'
                   : requiresApproval
                   ? 'Ask to join'

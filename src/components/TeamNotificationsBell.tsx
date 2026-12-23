@@ -159,7 +159,10 @@ export function TeamNotificationsBell({
                         {call.title}
                       </p>
                       <p className="text-[11px] text-slate-500 truncate">
-                        Started by {call.initiatorName} · {call.activeParticipantUids.length} in call
+                        Started by {call.initiatorName} ·{' '}
+                        {call.activeParticipantUids.length === 0
+                          ? 'Waiting to start'
+                          : `${call.activeParticipantUids.length} in call`}
                       </p>
                     </div>
                     <button

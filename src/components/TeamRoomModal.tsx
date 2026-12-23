@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Copy,
   MessageSquare,
   Monitor,
@@ -24,6 +25,7 @@ import {
   computeTeamProgress,
   doesMeetingBelongToTeam,
   formatMeetingCode,
+  getMeetingJoinWindowStatus,
   type LiveTeamCallDoc,
   type MeetingItem,
   type StandupStatus,
@@ -142,12 +144,20 @@ export function TeamRoomModal({
   const [tab, setTab] = useState<HubTab>(initialTab);
   const [roleFeedback, setRoleFeedback] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (isOpen) {
       setTab(initialTab);
     }
   }, [isOpen, team?.id, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen || tab !== 'meetings') return;
+    setClockMs(Date.now());
+    const id = window.setInterval(() => setClockMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen, tab]);
 
   const flashNotice = (msg: string) => {
     setActionNotice(msg);
@@ -450,7 +460,10 @@ export function TeamRoomModal({
                           LIVE NOW · {call.title}
                         </p>
                         <p className="text-[11px] text-emerald-800 mt-0.5 truncate">
-                          Started by {call.initiatorName} · {call.activeParticipantUids.length} active
+                          Started by {call.initiatorName} ·{' '}
+                          {call.activeParticipantUids.length === 0
+                            ? 'Waiting for host'
+                            : `${call.activeParticipantUids.length} joined`}
                         </p>
                       </div>
                       {onJoinCall && (
@@ -874,6 +887,7 @@ export function TeamRoomModal({
                 <div className="space-y-2.5">
                   {teamMeetings.map((m) => {
                     const myRsvp = m.rsvps[currentUid] || 'going';
+                    const joinWindow = getMeetingJoinWindowStatus(m.startIso, clockMs);
                     return (
                       <div key={m.id} className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
                         <div className="flex items-start justify-between gap-2">
@@ -902,15 +916,34 @@ export function TeamRoomModal({
                             </button>
                             <button
                               type="button"
+                              disabled={!joinWindow.canJoin}
+                              title={
+                                joinWindow.canJoin
+                                  ? 'Join meeting'
+                                  : `Opens ${new Date(m.startIso).toLocaleString()}`
+                              }
                               onClick={() =>
                                 onJoinMeeting
                                   ? onJoinMeeting(m, team)
                                   : onStartTeamCall(team, 'VIDEO')
                               }
-                              className="h-8 px-3 rounded-lg bg-[#0E4DA4] hover:bg-[#093575] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap tabular-nums ${
+                                joinWindow.canJoin
+                                  ? 'bg-[#0E4DA4] hover:bg-[#093575] text-white cursor-pointer'
+                                  : 'bg-slate-100 border border-slate-200 text-slate-500 cursor-not-allowed'
+                              }`}
                             >
-                              <Video className="w-3.5 h-3.5" />
-                              Join Meeting
+                              {joinWindow.canJoin ? (
+                                <>
+                                  <Video className="w-3.5 h-3.5" />
+                                  Join Meeting
+                                </>
+                              ) : (
+                                <>
+                                  <Clock className="w-3.5 h-3.5" />
+                                  {joinWindow.countdownLabel}
+                                </>
+                              )}
                             </button>
                           </div>
                         </div>
