@@ -99,6 +99,7 @@ export interface ChannelMessage {
   expiresAt?: string;
   createdAt: string;
   deletedAt?: string;
+  urgency?: 'normal' | 'urgent' | 'safety';
 }
 
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
@@ -118,6 +119,11 @@ export interface WorkspaceTask {
   dueDate: string;
   priority: TaskPriority;
   status: TaskStatus;
+  requesterUid?: string;
+  proofRequired?: boolean;
+  proofStatus?: 'none' | 'submitted' | 'accepted' | 'rejected';
+  acceptedProofId?: string;
+  blockedByIds?: string[];
   createdAt: string;
   updatedAt: string;
 }

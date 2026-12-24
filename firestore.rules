@@ -347,7 +347,7 @@ service cloud.firestore {
 
     function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll(['id', 'name', 'ownerUid', 'retentionDays', 'legalHold', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'name', 'description', 'ownerUid', 'memberIds', 'departments', 'teams', 'retentionDays', 'legalHold', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'ownerUid', 'memberIds', 'departments', 'teams', 'retentionDays', 'legalHold', 'urgencyQuotaDefault', 'roleExpenseLimits', 'createdAt', 'updatedAt'])
         && data.id == workspaceId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
@@ -357,6 +357,8 @@ service cloud.firestore {
         && (!('teams' in data) || (data.teams is list && data.teams.size() <= 100 && (data.teams.size() == 0 || data.teams[0] is map)))
         && data.retentionDays is int && data.retentionDays >= 0 && data.retentionDays <= 3650
         && data.legalHold is bool
+        && (!('urgencyQuotaDefault' in data) || (data.urgencyQuotaDefault is int && data.urgencyQuotaDefault >= 1 && data.urgencyQuotaDefault <= 25))
+        && (!('roleExpenseLimits' in data) || (data.roleExpenseLimits is map && data.roleExpenseLimits.size() <= 5))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -416,7 +418,7 @@ service cloud.firestore {
 
     function isValidChannelMessage(data, workspaceId, messageId) {
       return data.keys().hasAll(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'body', 'seenByUids', 'createdAt'])
-        && data.keys().hasOnly(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'senderRole', 'body', 'parentMessageId', 'seenByUids', 'isBot', 'botButtons', 'expiresAt', 'deletedAt', 'createdAt'])
+        && data.keys().hasOnly(['id', 'channelId', 'workspaceId', 'senderUid', 'senderName', 'senderRole', 'body', 'parentMessageId', 'seenByUids', 'isBot', 'botButtons', 'urgency', 'expiresAt', 'deletedAt', 'createdAt'])
         && data.id == messageId
         && data.workspaceId == workspaceId
         && isValidId(data.channelId)
@@ -429,6 +431,7 @@ service cloud.firestore {
         && (data.seenByUids.size() == 0 || data.seenByUids[0] is string)
         && (!('isBot' in data) || data.isBot is bool)
         && (!('botButtons' in data) || (data.botButtons is list && data.botButtons.size() <= 6 && (data.botButtons.size() == 0 || data.botButtons[0] is map)))
+        && (!('urgency' in data) || data.urgency in ['normal', 'urgent', 'safety'])
         && (!('expiresAt' in data) || data.expiresAt is timestamp)
         && (!('deletedAt' in data) || data.deletedAt is timestamp)
         && data.createdAt is timestamp;
@@ -436,7 +439,7 @@ service cloud.firestore {
 
     function isValidWorkspaceTask(data, workspaceId, taskId) {
       return data.keys().hasAll(['id', 'workspaceId', 'title', 'assigneeUid', 'priority', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'title', 'description', 'assigneeUid', 'assigneeName', 'priority', 'status', 'dueDate', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'title', 'description', 'assigneeUid', 'assigneeName', 'priority', 'status', 'dueDate', 'requesterUid', 'proofRequired', 'proofStatus', 'acceptedProofId', 'blockedByIds', 'createdByUid', 'createdAt', 'updatedAt'])
         && data.id == taskId
         && data.workspaceId == workspaceId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
@@ -448,8 +451,150 @@ service cloud.firestore {
         && data.priority in ['low', 'medium', 'high', 'urgent']
         && data.status in ['todo', 'in_progress', 'done']
         && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 32))
+        && (!('requesterUid' in data) || isValidId(data.requesterUid))
+        && (!('proofRequired' in data) || data.proofRequired is bool)
+        && (!('proofStatus' in data) || data.proofStatus in ['none', 'submitted', 'accepted', 'rejected'])
+        && (!('acceptedProofId' in data) || isValidId(data.acceptedProofId))
+        && (!('blockedByIds' in data) || (data.blockedByIds is list && data.blockedByIds.size() <= 10 && (data.blockedByIds.size() == 0 || data.blockedByIds[0] is string)))
         && isValidId(data.createdByUid)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessPromise(data, workspaceId, promiseId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'title', 'promiserUid', 'promiserName', 'requesterUid', 'requesterName', 'dueDate', 'status', 'revisionCount', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'title', 'promiserUid', 'promiserName', 'requesterUid', 'requesterName', 'dueDate', 'status', 'promiserConfirmedAt', 'requesterConfirmedAt', 'revisionCount', 'proofRequired', 'proofStatus', 'acceptedProofId', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.id == promiseId
+        && data.workspaceId == workspaceId
+        && isValidId(data.channelId)
+        && isValidId(data.sourceMessageId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidId(data.promiserUid)
+        && data.promiserName is string && data.promiserName.size() >= 1 && data.promiserName.size() <= 80
+        && isValidId(data.requesterUid)
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 80
+        && data.dueDate is string && data.dueDate.size() >= 10 && data.dueDate.size() <= 32
+        && data.status in ['pending_confirmation', 'active', 'proof_submitted', 'fulfilled', 'cancelled']
+        && (!('promiserConfirmedAt' in data) || data.promiserConfirmedAt == null || data.promiserConfirmedAt is timestamp)
+        && (!('requesterConfirmedAt' in data) || data.requesterConfirmedAt == null || data.requesterConfirmedAt is timestamp)
+        && data.revisionCount is int && data.revisionCount >= 0 && data.revisionCount <= 100
+        && (!('proofRequired' in data) || data.proofRequired is bool)
+        && (!('proofStatus' in data) || data.proofStatus in ['none', 'submitted', 'accepted', 'rejected'])
+        && (!('acceptedProofId' in data) || isValidId(data.acceptedProofId))
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromiseRevision(data, revId) {
+      return data.keys().hasAll(['id', 'changedByUid', 'changedByName', 'previousDueDate', 'newDueDate', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['id', 'changedByUid', 'changedByName', 'previousDueDate', 'newDueDate', 'reason', 'createdAt'])
+        && data.id == revId
+        && data.changedByUid == request.auth.uid
+        && data.changedByName is string && data.changedByName.size() >= 1 && data.changedByName.size() <= 80
+        && data.previousDueDate is string && data.previousDueDate.size() >= 10 && data.previousDueDate.size() <= 32
+        && data.newDueDate is string && data.newDueDate.size() >= 10 && data.newDueDate.size() <= 32
+        && data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProofSubmission(data, taskId, proofId) {
+      return data.keys().hasAll(['id', 'taskId', 'submittedByUid', 'submittedByName', 'kind', 'label', 'urlOrRef', 'reviewStatus', 'createdAt'])
+        && data.keys().hasOnly(['id', 'taskId', 'submittedByUid', 'submittedByName', 'kind', 'label', 'urlOrRef', 'note', 'reviewStatus', 'reviewedByUid', 'reviewedByName', 'reviewReason', 'createdAt', 'reviewedAt'])
+        && data.id == proofId
+        && data.taskId == taskId
+        && isValidId(data.submittedByUid)
+        && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 80
+        && data.kind in ['photo', 'file', 'receipt', 'link']
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 120
+        && data.urlOrRef is string && data.urlOrRef.size() >= 1 && data.urlOrRef.size() <= 1024
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.reviewStatus in ['pending', 'accepted', 'rejected']
+        && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 80))
+        && (!('reviewReason' in data) || (data.reviewReason is string && data.reviewReason.size() <= 500))
+        && data.createdAt is timestamp
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp);
+    }
+
+    function isValidDecisionReceipt(data, workspaceId, decisionId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'channelId', 'title', 'whatWasDecided', 'why', 'linkedMessageIds', 'requiredSigners', 'status', 'keywords', 'createdByUid', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'title', 'whatWasDecided', 'why', 'linkedMessageIds', 'requiredSigners', 'status', 'supersededById', 'keywords', 'createdByUid', 'createdByName', 'createdAt', 'finalizedAt'])
+        && data.id == decisionId
+        && data.workspaceId == workspaceId
+        && isValidId(data.channelId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.whatWasDecided is string && data.whatWasDecided.size() >= 1 && data.whatWasDecided.size() <= 1000
+        && data.why is string && data.why.size() >= 1 && data.why.size() <= 1500
+        && data.linkedMessageIds is list && data.linkedMessageIds.size() <= 20 && (data.linkedMessageIds.size() == 0 || data.linkedMessageIds[0] is string)
+        && data.requiredSigners is list && data.requiredSigners.size() <= 25 && (data.requiredSigners.size() == 0 || data.requiredSigners[0] is string)
+        && data.status in ['draft', 'awaiting_signoff', 'finalized', 'superseded']
+        && (!('supersededById' in data) || isValidId(data.supersededById))
+        && data.keywords is list && data.keywords.size() <= 15 && (data.keywords.size() == 0 || data.keywords[0] is string)
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && (!('finalizedAt' in data) || data.finalizedAt is timestamp);
+    }
+
+    function isValidDecisionSignoff(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'vote', 'signedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'vote', 'note', 'signedAt'])
+        && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.vote in ['agreed', 'objected']
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.signedAt is timestamp;
+    }
+
+    function isValidExpenseRequest(data, workspaceId, expenseId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'channelId', 'title', 'vendor', 'category', 'amountMinor', 'currency', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'verificationMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'title', 'vendor', 'category', 'justification', 'amountMinor', 'currency', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'receiptUrlOrRef', 'approvalLimitSnapshot', 'flwTxRef', 'flwTransactionId', 'verificationMode', 'createdAt', 'updatedAt'])
+        && data.id == expenseId
+        && data.workspaceId == workspaceId
+        && isValidId(data.channelId)
+        && (!('sourceMessageId' in data) || isValidId(data.sourceMessageId))
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.vendor is string && data.vendor.size() >= 1 && data.vendor.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('justification' in data) || (data.justification is string && data.justification.size() <= 1000))
+        && data.amountMinor is int && data.amountMinor > 0 && data.amountMinor <= 100000000000
+        && data.currency in ['NGN', 'USD']
+        && isValidId(data.requesterUid)
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 80
+        && isValidId(data.approverUid)
+        && data.approverName is string && data.approverName.size() >= 1 && data.approverName.size() <= 80
+        && data.status in ['requested', 'approved', 'rejected', 'pending_verification', 'paid', 'failed']
+        && (!('receiptUrlOrRef' in data) || (data.receiptUrlOrRef is string && data.receiptUrlOrRef.size() <= 1024))
+        && (!('approvalLimitSnapshot' in data) || (data.approvalLimitSnapshot is string && data.approvalLimitSnapshot.size() <= 120))
+        && (!('flwTxRef' in data) || isValidId(data.flwTxRef))
+        && (!('flwTransactionId' in data) || (data.flwTransactionId is string && data.flwTransactionId.size() <= 128))
+        && data.verificationMode in ['unverified', 'verified_api', 'verified_webhook']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentEvent(data, eventId) {
+      return data.keys().hasAll(['id', 'actorUidOrSystem', 'actorName', 'event', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUidOrSystem', 'actorName', 'event', 'detail', 'txRef', 'createdAt'])
+        && data.id == eventId
+        && data.actorUidOrSystem is string && data.actorUidOrSystem.size() >= 1 && data.actorUidOrSystem.size() <= 128
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.event in ['requested', 'approved', 'rejected', 'checkout_started', 'callback_received', 'verified_paid', 'failed']
+        && data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 500
+        && (!('txRef' in data) || isValidId(data.txRef))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUrgencyCounter(data, counterId) {
+      return data.keys().hasAll(['id', 'uid', 'weekKey', 'usedCount', 'quotaLimit', 'safetyBypassCount', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'weekKey', 'usedCount', 'quotaLimit', 'safetyBypassCount', 'updatedAt'])
+        && data.id == counterId
+        && isValidId(data.uid)
+        && data.weekKey is string && data.weekKey.size() >= 7 && data.weekKey.size() <= 10
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.quotaLimit
+        && data.quotaLimit is int && data.quotaLimit >= 1 && data.quotaLimit <= 25
+        && data.safetyBypassCount is int && data.safetyBypassCount >= 0 && data.safetyBypassCount <= 10000
         && data.updatedAt is timestamp;
     }
 
@@ -1090,6 +1235,11 @@ service cloud.firestore {
           )
           ||
           (
+            isWorkspaceOwnerOnly(workspaceId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['urgencyQuotaDefault', 'roleExpenseLimits', 'updatedAt'])
+          )
+          ||
+          (
             incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
             && existsAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
             && request.auth.uid in incoming().memberIds
@@ -1250,7 +1400,224 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'assigneeUid', 'assigneeName', 'priority', 'status', 'dueDate', 'updatedAt']);
+          && (
+            !('proofRequired' in existing())
+            || existing().proofRequired != true
+            || incoming().status != 'done'
+            || (incoming().proofStatus == 'accepted' && 'acceptedProofId' in incoming())
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'assigneeUid', 'assigneeName', 'priority', 'status', 'dueDate', 'proofStatus', 'acceptedProofId', 'blockedByIds', 'updatedAt']);
+
+        match /proofSubmissions/{proofId} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(taskId)
+            && isWorkspaceActiveMember(workspaceId);
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(taskId)
+            && isValidId(proofId)
+            && isValidProofSubmission(incoming(), taskId, proofId)
+            && isWorkspaceActiveMember(workspaceId)
+            && incoming().submittedByUid == request.auth.uid
+            && incoming().reviewStatus == 'pending'
+            && incoming().createdAt == request.time;
+          allow update: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(taskId)
+            && isValidId(proofId)
+            && isValidProofSubmission(incoming(), taskId, proofId)
+            && isWorkspaceActiveMember(workspaceId)
+            && existing().reviewStatus == 'pending'
+            && incoming().id == existing().id
+            && incoming().taskId == existing().taskId
+            && incoming().submittedByUid == existing().submittedByUid
+            && incoming().createdAt == existing().createdAt
+            && incoming().reviewStatus in ['accepted', 'rejected']
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().reviewedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'reviewedByUid', 'reviewedByName', 'reviewReason', 'reviewedAt']);
+          allow delete: if false;
+        }
+      }
+
+      match /promises/{promiseId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(promiseId)
+          && isValidBusinessPromise(incoming(), workspaceId, promiseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'pending_confirmation'
+          && incoming().revisionCount == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(promiseId)
+          && isValidBusinessPromise(incoming(), workspaceId, promiseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && !(existing().status in ['fulfilled', 'cancelled'])
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().channelId == existing().channelId
+          && incoming().sourceMessageId == existing().sourceMessageId
+          && incoming().promiserUid == existing().promiserUid
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (request.auth.uid == existing().promiserUid || request.auth.uid == existing().requesterUid || isWorkspaceAdmin(workspaceId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dueDate', 'status', 'promiserConfirmedAt', 'requesterConfirmedAt', 'revisionCount', 'proofStatus', 'acceptedProofId', 'updatedAt']);
+
+        match /revisions/{revId} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(promiseId)
+            && isWorkspaceActiveMember(workspaceId);
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(promiseId)
+            && isValidId(revId)
+            && isValidPromiseRevision(incoming(), revId)
+            && isWorkspaceActiveMember(workspaceId)
+            && incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
+      }
+
+      match /decisionReceipts/{decisionId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(decisionId)
+          && isValidDecisionReceipt(incoming(), workspaceId, decisionId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status in ['draft', 'awaiting_signoff']
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(decisionId)
+          && isValidDecisionReceipt(incoming(), workspaceId, decisionId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().channelId == existing().channelId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              existing().status in ['draft', 'awaiting_signoff']
+              && incoming().status in ['awaiting_signoff', 'finalized']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'whatWasDecided', 'why', 'requiredSigners', 'keywords', 'status', 'finalizedAt'])
+            )
+            ||
+            (
+              existing().status == 'finalized'
+              && incoming().status == 'superseded'
+              && 'supersededById' in incoming()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'supersededById'])
+            )
+          );
+
+        match /signoffs/{uid} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(decisionId)
+            && isWorkspaceActiveMember(workspaceId);
+          allow create, update: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(decisionId)
+            && isValidId(uid)
+            && request.auth.uid == uid
+            && isValidDecisionSignoff(incoming(), uid)
+            && isWorkspaceActiveMember(workspaceId)
+            && exists(/databases/$(database)/documents/workspaces/$(workspaceId)/decisionReceipts/$(decisionId))
+            && get(/databases/$(database)/documents/workspaces/$(workspaceId)/decisionReceipts/$(decisionId)).data.status in ['draft', 'awaiting_signoff']
+            && incoming().signedAt == request.time;
+          allow delete: if false;
+        }
+      }
+
+      match /expenses/{expenseId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && isValidExpenseRequest(incoming(), workspaceId, expenseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().requesterUid == request.auth.uid
+          && incoming().status == 'requested'
+          && incoming().verificationMode == 'unverified'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(expenseId)
+          && isValidExpenseRequest(incoming(), workspaceId, expenseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && existing().status != 'paid'
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().channelId == existing().channelId
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().amountMinor == existing().amountMinor
+          && incoming().currency == existing().currency
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().status != 'paid'
+            || (incoming().verificationMode in ['verified_api', 'verified_webhook'] && 'flwTxRef' in incoming())
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['approverUid', 'approverName', 'status', 'approvalLimitSnapshot', 'flwTxRef', 'flwTransactionId', 'verificationMode', 'updatedAt']);
+
+        match /paymentEvents/{eventId} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(expenseId)
+            && isWorkspaceActiveMember(workspaceId);
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(expenseId)
+            && isValidId(eventId)
+            && isValidPaymentEvent(incoming(), eventId)
+            && isWorkspaceActiveMember(workspaceId)
+            && incoming().createdAt == request.time;
+          allow update, delete: if false;
+        }
+      }
+
+      match /urgencyCounters/{counterId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(counterId)
+          && isValidUrgencyCounter(incoming(), counterId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().uid == request.auth.uid
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(counterId)
+          && isValidUrgencyCounter(incoming(), counterId)
+          && isWorkspaceActiveMember(workspaceId)
+          && existing().uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().weekKey == existing().weekKey
+          && incoming().usedCount >= existing().usedCount
+          && incoming().safetyBypassCount >= existing().safetyBypassCount
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
       }
 
       match /approvals/{approvalId} {

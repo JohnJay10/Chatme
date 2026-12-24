@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   BarChart3,
   Captions,
@@ -31,6 +31,7 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
@@ -52,8 +53,10 @@ import { getCallTimeLimitStatus, type PlanTier } from '../lib/saasPlans';
 import {
   assembleSdpChunk,
   formatPeerConnectionLabel,
+  isSignalFresh,
   parseIceCandidatesPayload,
   shouldInitiatePeerOffer,
+  splitIceCandidatesForBus,
   splitSdpIntoChunks,
   type MeetingSignalEnvelope,
 } from '../lib/meetingMesh';
@@ -89,7 +92,17 @@ function StreamVideo({
     const el = ref.current;
     if (!el) return;
     if (el.srcObject !== stream) el.srcObject = stream;
-    void el.play().catch(() => undefined);
+    const ensurePlay = () => {
+      void el.play().catch(() => undefined);
+    };
+    ensurePlay();
+    stream.addEventListener('addtrack', ensurePlay);
+    const tracks = stream.getVideoTracks();
+    tracks.forEach((t) => t.addEventListener('unmute', ensurePlay));
+    return () => {
+      stream.removeEventListener('addtrack', ensurePlay);
+      tracks.forEach((t) => t.removeEventListener('unmute', ensurePlay));
+    };
   }, [stream]);
   return (
     <video
@@ -104,14 +117,48 @@ function StreamVideo({
   );
 }
 
-function RemoteAudioElement({ stream }: { stream: MediaStream }) {
+function RemoteAudioElement({
+  uid,
+  stream,
+  onRegisterEl,
+  onPlaybackBlocked,
+}: {
+  uid: string;
+  stream: MediaStream;
+  onRegisterEl: (uid: string, el: HTMLAudioElement | null) => void;
+  onPlaybackBlocked: (uid: string, blocked: boolean) => void;
+}) {
   const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    onRegisterEl(uid, el);
+    return () => onRegisterEl(uid, null);
+  }, [uid, onRegisterEl]);
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     if (el.srcObject !== stream) el.srcObject = stream;
-    void el.play().catch(() => undefined);
-  }, [stream]);
+    el.muted = false;
+    el.volume = 1;
+    const ensurePlay = () => {
+      if (stream.getAudioTracks().length === 0) return;
+      el.muted = false;
+      el.volume = 1;
+      el.play()
+        .then(() => onPlaybackBlocked(uid, false))
+        .catch(() => onPlaybackBlocked(uid, true));
+    };
+    ensurePlay();
+    stream.addEventListener('addtrack', ensurePlay);
+    const tracks = stream.getAudioTracks();
+    tracks.forEach((t) => t.addEventListener('unmute', ensurePlay));
+    return () => {
+      stream.removeEventListener('addtrack', ensurePlay);
+      tracks.forEach((t) => t.removeEventListener('unmute', ensurePlay));
+    };
+  }, [uid, stream, onPlaybackBlocked]);
+
   return <audio ref={ref} autoPlay playsInline className="hidden" />;
 }
 
@@ -306,13 +353,24 @@ export function GroupCallOverlay({
   const manuallyHidCoScreenRef = useRef(false);
   const lastMuteAllSeqRef = useRef(0);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteMediaStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const makingOfferRef = useRef<Map<string, boolean>>(new Map());
+  const iceRestartTriedRef = useRef<Set<string>>(new Set());
+  const helloRetryCountsRef = useRef<Map<string, number>>(new Map());
+  const remoteAudioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const iceBatchRef = useRef<Map<string, { timer: number; list: RTCIceCandidateInit[] }>>(new Map());
   const sdpBuffersRef = useRef<Map<string, { total: number; parts: Map<number, string>; updatedAt: number }>>(new Map());
   const seenSignalsRef = useRef<Set<string>>(new Set());
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const videoOffRef = useRef(videoOff);
+  videoOffRef.current = videoOff;
   const onSendSignalRef = useRef(onSendSignal);
   onSendSignalRef.current = onSendSignal;
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [peerStates, setPeerStates] = useState<Record<string, RTCPeerConnectionState>>({});
+  const [audioBlockedUids, setAudioBlockedUids] = useState<string[]>([]);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const expiredCallIdRef = useRef<string | null>(null);
   const confirmedJoinCallIdRef = useRef<string | null>(null);
@@ -323,14 +381,98 @@ export function GroupCallOverlay({
   const meetingCode = useMemo(() => formatMeetingCode(codeSourceId), [codeSourceId]);
   const joinUrl = useMemo(() => buildMeetingJoinUrl(codeSourceId), [codeSourceId]);
 
+  const registerRemoteAudioEl = useCallback((uid: string, el: HTMLAudioElement | null) => {
+    if (el) remoteAudioElsRef.current.set(uid, el);
+    else remoteAudioElsRef.current.delete(uid);
+  }, []);
+
+  const handleRemoteAudioBlocked = useCallback((uid: string, blocked: boolean) => {
+    setAudioBlockedUids((prev) => {
+      if (blocked) return prev.includes(uid) ? prev : [...prev, uid];
+      return prev.includes(uid) ? prev.filter((id) => id !== uid) : prev;
+    });
+  }, []);
+
+  const unlockRemoteAudioPlayback = () => {
+    for (const [uid, el] of remoteAudioElsRef.current.entries()) {
+      el.muted = false;
+      el.volume = 1;
+      void el
+        .play()
+        .then(() => handleRemoteAudioBlocked(uid, false))
+        .catch(() => undefined);
+    }
+  };
+
+  const sendSdpParts = (toUid: string, kind: 'offer_part' | 'answer_part', sdp: string) => {
+    const sdpId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const chunks = splitSdpIntoChunks(sdp);
+    chunks.forEach((chunk, idx) => {
+      onSendSignalRef.current?.({
+        toUid,
+        signalType: kind,
+        sdpId,
+        partIndex: idx,
+        totalParts: chunks.length,
+        data: chunk,
+      });
+    });
+  };
+
+  const flushPendingIce = async (remoteUid: string, pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.get(remoteUid);
+    if (!queued || queued.length === 0 || !pc.remoteDescription?.type) return;
+    pendingIceRef.current.delete(remoteUid);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // Ignore stale candidate incompatible with current generation
+      }
+    }
+  };
+
+  const negotiateWithPeer = async (remoteUid: string, pc: RTCPeerConnection, iceRestart = false) => {
+    if (pc.connectionState === 'closed' || makingOfferRef.current.get(remoteUid)) return;
+    try {
+      makingOfferRef.current.set(remoteUid, true);
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+        ...(iceRestart ? { iceRestart: true } : {}),
+      });
+      if (pc.signalingState !== 'stable' && !iceRestart) return;
+      await pc.setLocalDescription(offer);
+      if (pc.localDescription?.sdp) {
+        sendSdpParts(remoteUid, 'offer_part', pc.localDescription.sdp);
+      }
+    } catch {
+      // Ignore transient negotiation race; polite peer rollback will recover
+    } finally {
+      makingOfferRef.current.set(remoteUid, false);
+    }
+  };
+
+  const findTransceiverByKind = (pc: RTCPeerConnection, kind: 'audio' | 'video') =>
+    pc.getTransceivers?.().find(
+      (t) => t.sender.track?.kind === kind || t.receiver.track?.kind === kind,
+    );
+
   const replaceOutgoingVideoTrack = (track: MediaStreamTrack | null) => {
-    for (const pc of peersRef.current.values()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && track) {
+    for (const [remoteUid, pc] of peersRef.current.entries()) {
+      if (pc.connectionState === 'closed') continue;
+      const transceiver = findTransceiverByKind(pc, 'video');
+      const sender = transceiver?.sender || pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
         void sender.replaceTrack(track).catch(() => undefined);
-      } else if (!sender && track && localStreamRef.current) {
+        if (transceiver && track && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
+          transceiver.direction = 'sendrecv';
+          void negotiateWithPeer(remoteUid, pc);
+        }
+      } else if (track) {
         try {
-          pc.addTrack(track, localStreamRef.current);
+          pc.addTrack(track, screenStreamRef.current || localStreamRef.current || new MediaStream([track]));
+          void negotiateWithPeer(remoteUid, pc);
         } catch {
           // Ignore duplicate track errors
         }
@@ -339,30 +481,80 @@ export function GroupCallOverlay({
   };
 
   const replaceOutgoingAudioTrack = (track: MediaStreamTrack | null) => {
-    for (const pc of peersRef.current.values()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-      if (sender && track) {
+    for (const [remoteUid, pc] of peersRef.current.entries()) {
+      if (pc.connectionState === 'closed') continue;
+      const transceiver = findTransceiverByKind(pc, 'audio');
+      const sender = transceiver?.sender || pc.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender) {
         void sender.replaceTrack(track).catch(() => undefined);
+        if (transceiver && track && (transceiver.direction === 'recvonly' || transceiver.direction === 'inactive')) {
+          transceiver.direction = 'sendrecv';
+          void negotiateWithPeer(remoteUid, pc);
+        }
+      } else if (track && localStreamRef.current) {
+        try {
+          pc.addTrack(track, localStreamRef.current);
+          void negotiateWithPeer(remoteUid, pc);
+        } catch {
+          // Ignore duplicate track errors
+        }
       }
     }
+  };
+
+  const cleanupPeer = (remoteUid: string) => {
+    const batch = iceBatchRef.current.get(remoteUid);
+    if (batch) {
+      window.clearTimeout(batch.timer);
+      iceBatchRef.current.delete(remoteUid);
+    }
+    const pc = peersRef.current.get(remoteUid);
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
+      pc.close();
+      peersRef.current.delete(remoteUid);
+    }
+    remoteMediaStreamsRef.current.delete(remoteUid);
+    pendingIceRef.current.delete(remoteUid);
+    makingOfferRef.current.delete(remoteUid);
+    iceRestartTriedRef.current.delete(remoteUid);
+    helloRetryCountsRef.current.delete(remoteUid);
+    setAudioBlockedUids((prev) => prev.filter((id) => id !== remoteUid));
+    setRemoteStreams((prev) => {
+      if (!(remoteUid in prev)) return prev;
+      const next = { ...prev };
+      delete next[remoteUid];
+      return next;
+    });
+    setPeerStates((prev) => {
+      if (!(remoteUid in prev)) return prev;
+      const next = { ...prev };
+      delete next[remoteUid];
+      return next;
+    });
   };
 
   const closeAllPeers = (sendBye = false) => {
     if (sendBye) {
       onSendSignalRef.current?.({ toUid: '*', signalType: 'bye' });
     }
+    for (const remoteUid of Array.from(peersRef.current.keys())) {
+      cleanupPeer(remoteUid);
+    }
     for (const batch of iceBatchRef.current.values()) {
       window.clearTimeout(batch.timer);
     }
     iceBatchRef.current.clear();
-    for (const pc of peersRef.current.values()) {
-      pc.onicecandidate = null;
-      pc.ontrack = null;
-      pc.onconnectionstatechange = null;
-      pc.close();
-    }
-    peersRef.current.clear();
+    remoteMediaStreamsRef.current.clear();
+    pendingIceRef.current.clear();
+    makingOfferRef.current.clear();
+    iceRestartTriedRef.current.clear();
+    helloRetryCountsRef.current.clear();
     sdpBuffersRef.current.clear();
+    setAudioBlockedUids([]);
     setRemoteStreams({});
     setPeerStates({});
   };
@@ -421,38 +613,71 @@ export function GroupCallOverlay({
       setMediaError('Camera and microphone preview are unavailable in this browser.');
       return;
     }
+    const audioConstraint: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(audioId ? { deviceId: { exact: audioId } } : {}),
+    };
+    const videoConstraint: MediaTrackConstraints | false = wantVideo
+      ? videoId
+        ? { deviceId: { exact: videoId } }
+        : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+      : false;
+
+    let stream: MediaStream | null = null;
+    let fellBackToAudio = false;
     try {
       stopLocalMedia();
-      const constraints: MediaStreamConstraints = {
-        audio: audioId ? { deviceId: { exact: audioId } } : true,
-        video: wantVideo
-          ? videoId
-            ? { deviceId: { exact: videoId } }
-            : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
-          : false,
-      };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      localStreamRef.current = stream;
-      setLocalStream(stream);
-      setMediaError(null);
-      stream.getAudioTracks().forEach((t) => {
-        t.enabled = !muted;
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraint,
+        video: videoConstraint,
       });
-      stream.getVideoTracks().forEach((t) => {
-        t.enabled = !videoOff;
-      });
-      // Seamlessly switch live WebRTC peer tracks to the newly selected device
-      if (!screenStreamRef.current) {
-        replaceOutgoingVideoTrack(stream.getVideoTracks()[0] || null);
+    } catch {
+      if (wantVideo) {
+        // Fallback to audio-only so user can still speak/hear & see remote faces when webcam is busy/blocked
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraint,
+            video: false,
+          });
+          fellBackToAudio = true;
+        } catch {
+          setMediaError('Camera or mic permission was blocked — you can still join and collaborate.');
+          return;
+        }
+      } else {
+        setMediaError('Microphone permission was blocked — you can still join and collaborate.');
+        return;
       }
-      replaceOutgoingAudioTrack(stream.getAudioTracks()[0] || null);
-      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+    }
+
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    setMediaError(
+      fellBackToAudio
+        ? 'Camera unavailable — joined with microphone audio. You can still see other participants.'
+        : null,
+    );
+    stream.getAudioTracks().forEach((t) => {
+      t.enabled = !mutedRef.current;
+    });
+    stream.getVideoTracks().forEach((t) => {
+      t.enabled = !videoOffRef.current;
+    });
+    // Immediately attach or replace live WebRTC peer tracks (renegotiating only if needed)
+    if (!screenStreamRef.current) {
+      replaceOutgoingVideoTrack(stream.getVideoTracks()[0] || null);
+    }
+    replaceOutgoingAudioTrack(stream.getAudioTracks()[0] || null);
+    if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      try {
         const list = await navigator.mediaDevices.enumerateDevices();
         setAudioDevices(list.filter((d) => d.kind === 'audioinput'));
         setVideoDevices(list.filter((d) => d.kind === 'videoinput'));
+      } catch {
+        // Ignore enumerateDevices failures
       }
-    } catch {
-      setMediaError('Camera or mic permission was blocked — you can still join and collaborate.');
     }
   };
 
@@ -894,35 +1119,111 @@ export function GroupCallOverlay({
     const pc = new RTCPeerConnection(rtcConfig || FALLBACK_RTC_CONFIG);
     peersRef.current.set(remoteUid, pc);
 
-    // Attach active local audio + video (screen share overrides camera track while presenting)
-    const activeAudio = localStreamRef.current?.getAudioTracks()[0];
+    // Ensure both audio & video sendrecv transceivers exist even if local camera/mic is still loading
+    const activeAudio = localStreamRef.current?.getAudioTracks()[0] || null;
     const activeVideo =
-      screenStreamRef.current?.getVideoTracks()[0] || localStreamRef.current?.getVideoTracks()[0];
+      screenStreamRef.current?.getVideoTracks()[0] ||
+      localStreamRef.current?.getVideoTracks()[0] ||
+      null;
+
     if (activeAudio && localStreamRef.current) {
       pc.addTrack(activeAudio, localStreamRef.current);
-    }
-    if (activeVideo) {
-      pc.addTrack(activeVideo, screenStreamRef.current || localStreamRef.current || new MediaStream([activeVideo]));
+    } else if (typeof pc.addTransceiver === 'function') {
+      try {
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      } catch {
+        // Ignore transceiver error on legacy browsers
+      }
     }
 
-    pc.ontrack = (ev) => {
-      const stream = ev.streams[0] || new MediaStream([ev.track]);
-      setRemoteStreams((prev) => ({ ...prev, [remoteUid]: stream }));
+    if (activeVideo) {
+      pc.addTrack(
+        activeVideo,
+        screenStreamRef.current || localStreamRef.current || new MediaStream([activeVideo]),
+      );
+    } else if (typeof pc.addTransceiver === 'function') {
+      try {
+        pc.addTransceiver('video', { direction: 'sendrecv' });
+      } catch {
+        // Ignore transceiver error on legacy browsers
+      }
+    }
+
+    const emitRemoteSnapshot = (merged: MediaStream) => {
+      setRemoteStreams((prev) => ({
+        ...prev,
+        [remoteUid]: new MediaStream(merged.getTracks()),
+      }));
     };
 
-    pc.onconnectionstatechange = () => {
-      const st = pc.connectionState;
-      setPeerStates((prev) => ({ ...prev, [remoteUid]: st }));
-      if (st === 'closed' || st === 'failed') {
-        if (st === 'closed') {
-          setRemoteStreams((prev) => {
-            const next = { ...prev };
-            delete next[remoteUid];
-            return next;
-          });
+    const mergeIncomingTrack = (track: MediaStreamTrack) => {
+      let merged = remoteMediaStreamsRef.current.get(remoteUid);
+      if (!merged) {
+        merged = new MediaStream();
+        remoteMediaStreamsRef.current.set(remoteUid, merged);
+      }
+      // Replace any previous ended track of the same kind so camera/screen re-negotiation updates cleanly
+      for (const existingTrack of merged.getTracks()) {
+        if (existingTrack.id === track.id) {
+          emitRemoteSnapshot(merged);
+          return;
+        }
+        if (existingTrack.kind === track.kind && existingTrack.readyState === 'ended') {
+          merged.removeTrack(existingTrack);
         }
       }
+      merged.addTrack(track);
+      track.onunmute = () => {
+        const cur = remoteMediaStreamsRef.current.get(remoteUid);
+        if (cur) emitRemoteSnapshot(cur);
+      };
+      track.onended = () => {
+        const cur = remoteMediaStreamsRef.current.get(remoteUid);
+        if (cur) emitRemoteSnapshot(cur);
+      };
+      emitRemoteSnapshot(merged);
     };
+
+    pc.ontrack = (ev) => {
+      if (ev.streams && ev.streams[0]) {
+        ev.streams[0].getTracks().forEach(mergeIncomingTrack);
+      }
+      if (ev.track) {
+        mergeIncomingTrack(ev.track);
+      }
+    };
+
+    const syncPeerState = () => {
+      const connState = pc.connectionState;
+      const iceState = pc.iceConnectionState;
+      const effective: RTCPeerConnectionState =
+        iceState === 'connected' || iceState === 'completed' || connState === 'connected'
+          ? 'connected'
+          : iceState === 'failed' || connState === 'failed'
+          ? 'failed'
+          : iceState === 'disconnected'
+          ? 'disconnected'
+          : connState;
+      setPeerStates((prev) => ({ ...prev, [remoteUid]: effective }));
+
+      if (effective === 'connected') {
+        iceRestartTriedRef.current.delete(remoteUid);
+        helloRetryCountsRef.current.delete(remoteUid);
+      } else if (effective === 'failed') {
+        if (
+          shouldInitiatePeerOffer(currentUid, remoteUid) &&
+          !iceRestartTriedRef.current.has(remoteUid)
+        ) {
+          iceRestartTriedRef.current.add(remoteUid);
+          void negotiateWithPeer(remoteUid, pc, true);
+        }
+      } else if (effective === 'closed') {
+        cleanupPeer(remoteUid);
+      }
+    };
+
+    pc.onconnectionstatechange = syncPeerState;
+    pc.oniceconnectionstatechange = syncPeerState;
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate || !ev.candidate.candidate) return;
@@ -940,33 +1241,21 @@ export function GroupCallOverlay({
           const flushed = iceBatchRef.current.get(remoteUid);
           iceBatchRef.current.delete(remoteUid);
           if (flushed && flushed.list.length > 0) {
-            onSendSignalRef.current?.({
-              toUid: remoteUid,
-              signalType: 'ice',
-              data: JSON.stringify(flushed.list.slice(0, 14)),
-            });
+            const batches = splitIceCandidatesForBus(flushed.list);
+            for (const batch of batches) {
+              onSendSignalRef.current?.({
+                toUid: remoteUid,
+                signalType: 'ice',
+                data: JSON.stringify(batch),
+              });
+            }
           }
-        }, 320);
+        }, 240);
         iceBatchRef.current.set(remoteUid, { timer, list });
       }
     };
 
     return pc;
-  };
-
-  const sendSdpParts = (toUid: string, kind: 'offer_part' | 'answer_part', sdp: string) => {
-    const sdpId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const chunks = splitSdpIntoChunks(sdp);
-    chunks.forEach((chunk, idx) => {
-      onSendSignalRef.current?.({
-        toUid,
-        signalType: kind,
-        sdpId,
-        partIndex: idx,
-        totalParts: chunks.length,
-        data: chunk,
-      });
-    });
   };
 
   // Announce presence into the WebRTC mesh when entering the live studio
@@ -983,6 +1272,28 @@ export function GroupCallOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [call?.id, inLobby]);
 
+  // Retry handshake gently if another joined participant isn't connected yet
+  useEffect(() => {
+    if (!call || inLobby) return;
+    const otherJoined = (joinedParticipantUids || []).filter((uid) => uid && uid !== currentUid);
+    if (otherJoined.length === 0) return;
+
+    const timer = window.setInterval(() => {
+      for (const uid of otherJoined) {
+        const pc = peersRef.current.get(uid);
+        const connected =
+          pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected');
+        if (connected) continue;
+        const attempts = helloRetryCountsRef.current.get(uid) || 0;
+        if (attempts >= 3) continue;
+        helloRetryCountsRef.current.set(uid, attempts + 1);
+        onSendSignalRef.current?.({ toUid: uid, signalType: 'hello' });
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id, inLobby, currentUid, (joinedParticipantUids || []).join(',')]);
+
   // Process incoming WebRTC signaling envelopes for this active meeting
   useEffect(() => {
     if (!call || inLobby || incomingSignals.length === 0) return;
@@ -992,25 +1303,26 @@ export function GroupCallOverlay({
       if (sig.fromUid === currentUid) continue;
       if (sig.toUid !== '*' && sig.toUid !== currentUid) continue;
       if (seenSignalsRef.current.has(sig.id)) continue;
-      const sigAge = nowMs - Date.parse(sig.createdAt || '');
-      if (Number.isFinite(sigAge) && sigAge > 90_000) continue;
+      if (!isSignalFresh(sig.createdAt, nowMs)) continue;
       seenSignalsRef.current.add(sig.id);
 
       if (sig.signalType === 'hello') {
         const pc = getOrCreatePeer(sig.fromUid);
-        if (pc && shouldInitiatePeerOffer(currentUid, sig.fromUid)) {
-          void pc
-            .createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
-            .then(async (offer) => {
-              await pc.setLocalDescription(offer);
-              if (offer.sdp) sendSdpParts(sig.fromUid, 'offer_part', offer.sdp);
-            })
-            .catch(() => undefined);
-        } else {
+        if (!pc) continue;
+        if (shouldInitiatePeerOffer(currentUid, sig.fromUid)) {
+          if (pc.signalingState === 'stable' && !makingOfferRef.current.get(sig.fromUid)) {
+            void negotiateWithPeer(sig.fromUid, pc);
+          }
+        } else if (pc.connectionState !== 'connected') {
           // Reply with hello so the smaller-UID peer initiates the offer
           onSendSignalRef.current?.({ toUid: sig.fromUid, signalType: 'hello' });
         }
-      } else if (sig.signalType === 'offer_part' && sig.sdpId && typeof sig.partIndex === 'number' && typeof sig.totalParts === 'number') {
+      } else if (
+        sig.signalType === 'offer_part' &&
+        sig.sdpId &&
+        typeof sig.partIndex === 'number' &&
+        typeof sig.totalParts === 'number'
+      ) {
         const fullSdp = assembleSdpChunk(
           sdpBuffersRef.current,
           sig.sdpId,
@@ -1021,17 +1333,37 @@ export function GroupCallOverlay({
         if (fullSdp) {
           const pc = getOrCreatePeer(sig.fromUid);
           if (pc) {
-            void pc
-              .setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: fullSdp }))
-              .then(() => pc.createAnswer())
-              .then(async (answer) => {
+            const isPolite = !shouldInitiatePeerOffer(currentUid, sig.fromUid);
+            const offerCollision =
+              Boolean(makingOfferRef.current.get(sig.fromUid)) || pc.signalingState !== 'stable';
+            if (offerCollision && !isPolite) continue;
+
+            void (async () => {
+              try {
+                if (offerCollision) {
+                  await pc.setLocalDescription({ type: 'rollback' });
+                }
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({ type: 'offer', sdp: fullSdp }),
+                );
+                await flushPendingIce(sig.fromUid, pc);
+                const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
-                if (answer.sdp) sendSdpParts(sig.fromUid, 'answer_part', answer.sdp);
-              })
-              .catch(() => undefined);
+                if (pc.localDescription?.sdp) {
+                  sendSdpParts(sig.fromUid, 'answer_part', pc.localDescription.sdp);
+                }
+              } catch {
+                // Next handshake retry will recover cleanly
+              }
+            })();
           }
         }
-      } else if (sig.signalType === 'answer_part' && sig.sdpId && typeof sig.partIndex === 'number' && typeof sig.totalParts === 'number') {
+      } else if (
+        sig.signalType === 'answer_part' &&
+        sig.sdpId &&
+        typeof sig.partIndex === 'number' &&
+        typeof sig.totalParts === 'number'
+      ) {
         const fullSdp = assembleSdpChunk(
           sdpBuffersRef.current,
           sig.sdpId,
@@ -1044,6 +1376,7 @@ export function GroupCallOverlay({
           if (pc && pc.signalingState === 'have-local-offer') {
             void pc
               .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: fullSdp }))
+              .then(() => flushPendingIce(sig.fromUid, pc))
               .catch(() => undefined);
           }
         }
@@ -1051,26 +1384,17 @@ export function GroupCallOverlay({
         const pc = getOrCreatePeer(sig.fromUid);
         if (pc) {
           const candidates = parseIceCandidatesPayload(sig.data);
-          for (const cand of candidates) {
-            void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          if (!pc.remoteDescription?.type) {
+            const prevQueue = pendingIceRef.current.get(sig.fromUid) || [];
+            pendingIceRef.current.set(sig.fromUid, [...prevQueue, ...candidates].slice(-40));
+          } else {
+            for (const cand of candidates) {
+              void pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+            }
           }
         }
       } else if (sig.signalType === 'bye') {
-        const pc = peersRef.current.get(sig.fromUid);
-        if (pc) {
-          pc.close();
-          peersRef.current.delete(sig.fromUid);
-        }
-        setRemoteStreams((prev) => {
-          const next = { ...prev };
-          delete next[sig.fromUid];
-          return next;
-        });
-        setPeerStates((prev) => {
-          const next = { ...prev };
-          delete next[sig.fromUid];
-          return next;
-        });
+        cleanupPeer(sig.fromUid);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1123,6 +1447,7 @@ export function GroupCallOverlay({
       return;
     }
     setInLobby(false);
+    unlockRemoteAudioPlayback();
     if (confirmedJoinCallIdRef.current !== call.id) {
       confirmedJoinCallIdRef.current = call.id;
       onConfirmJoin?.();
@@ -1302,7 +1627,7 @@ export function GroupCallOverlay({
     const remoteStream = !isMe ? remoteStreams[p.uid] : undefined;
     const hasRemoteVideo = Boolean(
       remoteStream &&
-        remoteStream.getVideoTracks().some((t) => t.readyState === 'live') &&
+        remoteStream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled !== false) &&
         !remoteMedia?.videoOff,
     );
     const effectiveMuted = isMe ? muted : Boolean(remoteMedia?.muted);
@@ -1534,6 +1859,22 @@ export function GroupCallOverlay({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Stage Column */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col p-3 sm:p-4 gap-3 relative overflow-hidden">
+          {audioBlockedUids.length > 0 && (
+            <div className="rounded-xl bg-emerald-600/20 border border-emerald-500/40 px-3 py-2 text-xs text-emerald-100 flex items-center justify-between gap-2 shrink-0">
+              <span className="flex items-center gap-2">
+                <Volume2 className="w-4 h-4 shrink-0 text-emerald-300" />
+                <span>Your browser paused meeting audio. Tap to hear other participants.</span>
+              </span>
+              <button
+                type="button"
+                onClick={unlockRemoteAudioPlayback}
+                className="h-7 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Enable audio
+              </button>
+            </div>
+          )}
+
           {screenNotice && (
             <div className="rounded-xl bg-amber-500/15 border border-amber-400/30 px-3 py-2 text-xs text-amber-200 flex items-center justify-between gap-2 shrink-0">
               <span>{screenNotice}</span>
@@ -2349,7 +2690,13 @@ export function GroupCallOverlay({
 
       {/* Dedicated hidden audio playback elements for every connected remote peer */}
       {Object.entries(remoteStreams).map(([uid, stream]) => (
-        <RemoteAudioElement key={`audio_${uid}`} stream={stream} />
+        <RemoteAudioElement
+          key={`audio_${uid}`}
+          uid={uid}
+          stream={stream}
+          onRegisterEl={registerRemoteAudioEl}
+          onPlaybackBlocked={handleRemoteAudioBlocked}
+        />
       ))}
 
       {/* Remote screen share spotlight banner */}

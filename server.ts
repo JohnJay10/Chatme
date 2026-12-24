@@ -7,6 +7,9 @@ import sessionHandler from './api/session.ts';
 import aiSummaryHandler from './api/ai-summary.ts';
 import billingCheckoutHandler from './api/billing-checkout.ts';
 import v1PublicHandler from './api/v1-public.ts';
+import businessSuggestHandler from './api/business-suggest.ts';
+import businessConflictHandler from './api/business-conflict.ts';
+import { flwInitHandler, flwVerifyHandler, flwWebhookHandler } from './api/payments-flw.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -43,6 +46,26 @@ async function startServer() {
 
   app.all('/api/v1-public', (req, res) => {
     void v1PublicHandler(req, res);
+  });
+
+  app.post('/api/business/suggest', (req, res) => {
+    void businessSuggestHandler(req, res);
+  });
+
+  app.post('/api/business/conflict', (req, res) => {
+    void businessConflictHandler(req, res);
+  });
+
+  app.post('/api/payments/flw/init', (req, res) => {
+    void flwInitHandler(req, res);
+  });
+
+  app.post('/api/payments/flw/verify', (req, res) => {
+    void flwVerifyHandler(req, res);
+  });
+
+  app.post('/api/payments/flw/webhook', (req, res) => {
+    void flwWebhookHandler(req, res);
   });
 
   if (IS_PROD) {

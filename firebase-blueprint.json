@@ -273,6 +273,8 @@
         "teams": { "type": "array" },
         "retentionDays": { "type": "number" },
         "legalHold": { "type": "boolean" },
+        "urgencyQuotaDefault": { "type": "number" },
+        "roleExpenseLimits": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -354,6 +356,7 @@
         "seenByUids": { "type": "array" },
         "isBot": { "type": "boolean" },
         "botButtons": { "type": "array" },
+        "urgency": { "type": "string", "enum": ["normal", "urgent", "safety"] },
         "expiresAt": { "type": "string", "format": "date-time" },
         "deletedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -371,11 +374,174 @@
         "assigneeUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"] },
         "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "proofRequired": { "type": "boolean" },
+        "proofStatus": { "type": "string", "enum": ["none", "submitted", "accepted", "rejected"] },
+        "acceptedProofId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedByIds": { "type": "array" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "title", "assigneeUid", "priority", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "BusinessPromise": {
+      "title": "BusinessPromise",
+      "description": "Dual-confirmed commitment tracked from a chat message with immutable reschedule history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceMessageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "promiserUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "promiserName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "dueDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending_confirmation", "active", "proof_submitted", "fulfilled", "cancelled"] },
+        "promiserConfirmedAt": { "type": "string", "format": "date-time" },
+        "requesterConfirmedAt": { "type": "string", "format": "date-time" },
+        "revisionCount": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "channelId", "sourceMessageId", "title", "promiserUid", "promiserName", "requesterUid", "requesterName", "dueDate", "status", "revisionCount", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "PromiseRevision": {
+      "title": "PromiseRevision",
+      "description": "Append-only reason record created whenever a promise due date changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "changedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "changedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "previousDueDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "newDueDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "changedByUid", "changedByName", "previousDueDate", "newDueDate", "reason", "createdAt"]
+    },
+    "ProofSubmission": {
+      "title": "ProofSubmission",
+      "description": "Evidence submission attached to a proof-required workspace task before closure.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": { "type": "string", "enum": ["photo", "file", "receipt", "link"] },
+        "label": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "urlOrRef": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "note": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "reviewStatus": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "reviewedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewedByName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "reviewReason": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskId", "submittedByUid", "submittedByName", "kind", "label", "urlOrRef", "reviewStatus", "createdAt"]
+    },
+    "DecisionReceipt": {
+      "title": "DecisionReceipt",
+      "description": "Immutable-when-finalized signed record of what was decided, why, and who agreed or objected.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "whatWasDecided": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "why": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "linkedMessageIds": { "type": "array" },
+        "requiredSigners": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "awaiting_signoff", "finalized", "superseded"] },
+        "supersededById": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "keywords": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "finalizedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "channelId", "title", "whatWasDecided", "why", "linkedMessageIds", "requiredSigners", "status", "keywords", "createdByUid", "createdByName", "createdAt"]
+    },
+    "DecisionSignoff": {
+      "title": "DecisionSignoff",
+      "description": "Explicit participant vote (agreed or objected) on a decision receipt.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "vote": { "type": "string", "enum": ["agreed", "objected"] },
+        "note": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "signedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "vote", "signedAt"]
+    },
+    "ExpenseRequest": {
+      "title": "ExpenseRequest",
+      "description": "In-thread expense request with role-based approval limits and server-verified Flutterwave payout status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceMessageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "justification": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "amountMinor": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN", "USD"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["requested", "approved", "rejected", "pending_verification", "paid", "failed"] },
+        "receiptUrlOrRef": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "approvalLimitSnapshot": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "flwTxRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "flwTransactionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "verificationMode": { "type": "string", "enum": ["unverified", "verified_api", "verified_webhook"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "channelId", "title", "vendor", "category", "amountMinor", "currency", "requesterUid", "requesterName", "approverUid", "approverName", "status", "verificationMode", "createdAt", "updatedAt"]
+    },
+    "PaymentEvent": {
+      "title": "PaymentEvent",
+      "description": "Immutable append-only audit entry for an expense request lifecycle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUidOrSystem": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "event": { "type": "string", "enum": ["requested", "approved", "rejected", "checkout_started", "callback_received", "verified_paid", "failed"] },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "txRef": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUidOrSystem", "actorName", "event", "detail", "createdAt"]
+    },
+    "UrgencyCounter": {
+      "title": "UrgencyCounter",
+      "description": "Per-member ISO week urgent alert quota counter with uncapped safety emergency tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weekKey": { "type": "string", "minLength": 7, "maxLength": 10 },
+        "usedCount": { "type": "number" },
+        "quotaLimit": { "type": "number" },
+        "safetyBypassCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "weekKey", "usedCount", "quotaLimit", "safetyBypassCount", "updatedAt"]
     },
     "ApprovalRequest": {
       "title": "ApprovalRequest",
@@ -547,7 +713,39 @@
     },
     "/workspaces/{workspaceId}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/WorkspaceTask" },
-      "description": "Tasks created from messages within a workspace."
+      "description": "Tasks created from messages within a workspace, with optional opt-in proof-to-close gate."
+    },
+    "/workspaces/{workspaceId}/tasks/{taskId}/proofSubmissions/{proofId}": {
+      "schema": { "$ref": "#/entities/ProofSubmission" },
+      "description": "Submitted photo, file, receipt, or link evidence for proof-required tasks."
+    },
+    "/workspaces/{workspaceId}/promises/{promiseId}": {
+      "schema": { "$ref": "#/entities/BusinessPromise" },
+      "description": "Dual-confirmed promises tracked directly from workspace conversations."
+    },
+    "/workspaces/{workspaceId}/promises/{promiseId}/revisions/{revId}": {
+      "schema": { "$ref": "#/entities/PromiseRevision" },
+      "description": "Append-only reschedule history for promise due-date changes."
+    },
+    "/workspaces/{workspaceId}/decisionReceipts/{decisionId}": {
+      "schema": { "$ref": "#/entities/DecisionReceipt" },
+      "description": "Signed decision receipts recording outcome, rationale, and superseding links."
+    },
+    "/workspaces/{workspaceId}/decisionReceipts/{decisionId}/signoffs/{uid}": {
+      "schema": { "$ref": "#/entities/DecisionSignoff" },
+      "description": "Explicit member agree/object sign-offs for a decision receipt."
+    },
+    "/workspaces/{workspaceId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRequest" },
+      "description": "In-thread expense requests with role approval limits and server-verified payment status."
+    },
+    "/workspaces/{workspaceId}/expenses/{expenseId}/paymentEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/PaymentEvent" },
+      "description": "Append-only audit trail for every expense transition and verification event."
+    },
+    "/workspaces/{workspaceId}/urgencyCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/UrgencyCounter" },
+      "description": "Per-member weekly urgent alert quota counters with unlimited safety bypass tracking."
     },
     "/workspaces/{workspaceId}/approvals/{approvalId}": {
       "schema": { "$ref": "#/entities/ApprovalRequest" },

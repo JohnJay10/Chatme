@@ -20,7 +20,8 @@ export interface MeetingSignalEnvelope {
   createdAt: string;
 }
 
-export const SDP_CHUNK_SIZE = 2200;
+export const SDP_CHUNK_SIZE = 1500;
+export const ICE_BATCH_MAX_JSON_LEN = 1800;
 
 /**
  * Deterministic glare-free initiator rule:
@@ -220,3 +221,48 @@ export function formatPeerConnectionLabel(state: RTCPeerConnectionState | undefi
       return 'Waiting';
   }
 }
+
+/**
+ * Split outgoing ICE candidates into compact batches whose JSON string length
+ * stays well under Firestore's 4,000-char channelMessage body limit even after
+ * double-JSON encoding inside the live-event envelope.
+ */
+export function splitIceCandidatesForBus(
+  candidates: RTCIceCandidateInit[],
+  maxJsonChars = ICE_BATCH_MAX_JSON_LEN,
+): RTCIceCandidateInit[][] {
+  const safeLimit = Math.max(400, maxJsonChars);
+  const batches: RTCIceCandidateInit[][] = [];
+  let current: RTCIceCandidateInit[] = [];
+
+  for (const cand of candidates) {
+    if (!cand || typeof cand.candidate !== 'string' || !cand.candidate) continue;
+    const candidateItem: RTCIceCandidateInit = {
+      candidate: cand.candidate,
+      sdpMid: cand.sdpMid ?? null,
+      sdpMLineIndex: cand.sdpMLineIndex ?? null,
+    };
+    const next = [...current, candidateItem];
+    if (current.length > 0 && JSON.stringify(next).length > safeLimit) {
+      batches.push(current);
+      current = [candidateItem];
+    } else {
+      current = next;
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+/**
+ * Determine whether a signaling envelope is still fresh enough to process,
+ * tolerating modest clock skew between separate phones/laptops.
+ */
+export function isSignalFresh(createdAtIso: string | undefined, nowMs = Date.now(), maxAgeMs = 180_000): boolean {
+  if (!createdAtIso) return true;
+  const sigMs = Date.parse(createdAtIso);
+  if (!Number.isFinite(sigMs)) return true;
+  // Allow negative deltas (remote device clock slightly ahead)
+  return nowMs - sigMs <= maxAgeMs;
+}
+

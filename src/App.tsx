@@ -47,6 +47,44 @@ import { IntegrationsModal } from './components/IntegrationsModal';
 import { TeamRoomModal, type TeamCallLaunchMode } from './components/TeamRoomModal';
 import { TeamNotificationsBell } from './components/TeamNotificationsBell';
 import { PricingUpgradeModal } from './components/PricingUpgradeModal';
+import { CreatePromiseSheet, ReschedulePromiseSheet, type PersonOption } from './components/PromiseSheets';
+import { ProofToCloseSheet } from './components/ProofToCloseSheet';
+import { CreateDecisionSheet, ViewDecisionSheet } from './components/DecisionReceiptSheet';
+import {
+  canFinalizeDecision,
+  canTransitionTaskStatusWithProof,
+  confirmPromiseSide,
+  extractDecisionKeywords,
+  reschedulePromise,
+  reviewProofSubmission,
+  supersedeDecision,
+  validateProofSubmissionInput,
+  type BusinessPromise,
+  type DecisionReceipt,
+  type DecisionVote,
+  type NeedsMeItem,
+  type PromiseCandidate,
+  type ProofKind,
+  type ProofSubmission,
+} from './lib/businessWorkflows';
+import { CreateExpenseSheet, ViewExpenseSheet } from './components/ExpenseSheets';
+import { Phase2SettingsSheet } from './components/Phase2SettingsSheet';
+import {
+  applyExpenseApproval,
+  applyVerifiedExpensePayment,
+  consumeUrgencySlot,
+  DEFAULT_ROLE_EXPENSE_LIMITS,
+  DEFAULT_WEEKLY_URGENT_QUOTA,
+  getIsoWeekKey,
+  getUrgencyBudgetStatus,
+  normalizeRoleExpenseLimits,
+  startExpenseCheckout,
+  type ExpenseCurrency,
+  type ExpenseRequest,
+  type MessageUrgency,
+  type RoleExpenseLimits,
+  type UrgencyCounter,
+} from './lib/phase2Workflows';
 import {
   DEFAULT_SUBSCRIPTION,
   getCallTimeLimitStatus,
@@ -393,6 +431,45 @@ function ChatMeWorkspace() {
   const [complianceBanner, setComplianceBanner] = useState<string | null>(null);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
   const [billingContextMsg, setBillingContextMsg] = useState<string | null>(null);
+  // Strictly additive Phase 1 Business Workflows state
+  const [promises, setPromises] = useState<BusinessPromise[]>([]);
+  const [proofSubmissionsByTaskId, setProofSubmissionsByTaskId] = useState<Record<string, ProofSubmission[]>>({});
+  const [decisionReceipts, setDecisionReceipts] = useState<DecisionReceipt[]>([]);
+  const [promiseDraftModal, setPromiseDraftModal] = useState<{
+    sourceMessageId: string;
+    sourceMessageText: string;
+    channelId: string;
+    initialTitle: string;
+    initialDueDate: string;
+    defaultPromiserUid: string;
+    defaultRequesterUid: string;
+    sourceLabel: 'gemini' | 'rule' | 'manual';
+  } | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<BusinessPromise | null>(null);
+  const [proofSheetTaskId, setProofSheetTaskId] = useState<string | null>(null);
+  const [decisionDraftModal, setDecisionDraftModal] = useState<{
+    channelId: string;
+    channelName: string;
+    linkedMessageId?: string;
+    linkedMessageText?: string;
+    supersedesDecision?: DecisionReceipt | null;
+  } | null>(null);
+  const [viewingDecisionId, setViewingDecisionId] = useState<string | null>(null);
+  // Strictly additive Phase 2 Business Workflows state
+  const [expenses, setExpenses] = useState<ExpenseRequest[]>([]);
+  const [urgencyCounters, setUrgencyCounters] = useState<Record<string, UrgencyCounter>>({});
+  const [urgencyQuotaDefault, setUrgencyQuotaDefault] = useState<number>(DEFAULT_WEEKLY_URGENT_QUOTA);
+  const [roleExpenseLimits, setRoleExpenseLimits] = useState<RoleExpenseLimits>(DEFAULT_ROLE_EXPENSE_LIMITS);
+  const [createExpenseModal, setCreateExpenseModal] = useState<{
+    channelId: string;
+    channelName?: string;
+    sourceMessageId?: string;
+    initialJustification?: string;
+  } | null>(null);
+  const [viewingExpenseId, setViewingExpenseId] = useState<string | null>(null);
+  const [expenseBusy, setExpenseBusy] = useState(false);
+  const [expenseServerMsg, setExpenseServerMsg] = useState<string | null>(null);
+  const [phase2SettingsOpen, setPhase2SettingsOpen] = useState(false);
   const [subscription, setSubscription] = useState<WorkspaceSubscription>(DEFAULT_SUBSCRIPTION);
   const [pendingInvite, setPendingInvite] = useState<{
     token: string;
@@ -462,6 +539,7 @@ function ChatMeWorkspace() {
   const contactsRef = useRef<ContactItem[]>(contacts);
   const directoryRef = useRef<DirectoryUser[]>(directoryUsers);
   const rtcConfigRef = useRef<RTCConfiguration>(DEFAULT_RTC_CONFIG);
+  const [rtcConfigState, setRtcConfigState] = useState<RTCConfiguration>(DEFAULT_RTC_CONFIG);
 
   // Call refs
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -577,10 +655,12 @@ function ChatMeWorkspace() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { iceServers?: RTCIceServer[] } | null) => {
         if (data && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-          rtcConfigRef.current = {
+          const nextRtc: RTCConfiguration = {
             iceCandidatePoolSize: 4,
             iceServers: data.iceServers,
           };
+          rtcConfigRef.current = nextRtc;
+          setRtcConfigState(nextRtc);
         }
       })
       .catch(() => undefined);
@@ -943,6 +1023,97 @@ function ChatMeWorkspace() {
     localWorkspacesRef.current = workspaces;
   }, [workspaces]);
 
+  // Hydrate & persist Phase 1 Business Workflows per user/mode locally (additive)
+  const businessStorageKey = userProfile
+    ? `chatme_business_v1_${isDemoMode ? 'demo' : 'real'}_${userProfile.uid}`
+    : null;
+
+  useEffect(() => {
+    if (!businessStorageKey) {
+      setPromises([]);
+      setProofSubmissionsByTaskId({});
+      setDecisionReceipts([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(businessStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        promises?: BusinessPromise[];
+        proofSubmissionsByTaskId?: Record<string, ProofSubmission[]>;
+        decisionReceipts?: DecisionReceipt[];
+      };
+      if (Array.isArray(parsed.promises)) setPromises(parsed.promises);
+      if (parsed.proofSubmissionsByTaskId && typeof parsed.proofSubmissionsByTaskId === 'object') {
+        setProofSubmissionsByTaskId(parsed.proofSubmissionsByTaskId);
+      }
+      if (Array.isArray(parsed.decisionReceipts)) setDecisionReceipts(parsed.decisionReceipts);
+    } catch {
+      // ignore corrupted local cache
+    }
+  }, [businessStorageKey]);
+
+  useEffect(() => {
+    if (!businessStorageKey) return;
+    try {
+      localStorage.setItem(
+        businessStorageKey,
+        JSON.stringify({ promises, proofSubmissionsByTaskId, decisionReceipts }),
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [businessStorageKey, promises, proofSubmissionsByTaskId, decisionReceipts]);
+
+  // Hydrate & persist Phase 2 Business Workflows per user/mode locally (additive)
+  const phase2StorageKey = userProfile
+    ? `chatme_phase2_v1_${isDemoMode ? 'demo' : 'real'}_${userProfile.uid}`
+    : null;
+
+  useEffect(() => {
+    if (!phase2StorageKey) {
+      setExpenses([]);
+      setUrgencyCounters({});
+      setUrgencyQuotaDefault(DEFAULT_WEEKLY_URGENT_QUOTA);
+      setRoleExpenseLimits(DEFAULT_ROLE_EXPENSE_LIMITS);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(phase2StorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        expenses?: ExpenseRequest[];
+        urgencyCounters?: Record<string, UrgencyCounter>;
+        urgencyQuotaDefault?: number;
+        roleExpenseLimits?: RoleExpenseLimits;
+      };
+      if (Array.isArray(parsed.expenses)) setExpenses(parsed.expenses);
+      if (parsed.urgencyCounters && typeof parsed.urgencyCounters === 'object') {
+        setUrgencyCounters(parsed.urgencyCounters);
+      }
+      if (typeof parsed.urgencyQuotaDefault === 'number' && parsed.urgencyQuotaDefault >= 1) {
+        setUrgencyQuotaDefault(Math.min(25, Math.round(parsed.urgencyQuotaDefault)));
+      }
+      if (parsed.roleExpenseLimits && typeof parsed.roleExpenseLimits === 'object') {
+        setRoleExpenseLimits(normalizeRoleExpenseLimits(parsed.roleExpenseLimits));
+      }
+    } catch {
+      // ignore corrupted local cache
+    }
+  }, [phase2StorageKey]);
+
+  useEffect(() => {
+    if (!phase2StorageKey) return;
+    try {
+      localStorage.setItem(
+        phase2StorageKey,
+        JSON.stringify({ expenses, urgencyCounters, urgencyQuotaDefault, roleExpenseLimits }),
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [phase2StorageKey, expenses, urgencyCounters, urgencyQuotaDefault, roleExpenseLimits]);
+
   // Real-time Firestore listener for ALL workspaces user owns OR is a member of
   useEffect(() => {
     if (isDemoMode || !fbUser || !fbUser.emailVerified || !userProfile) return;
@@ -1217,7 +1388,7 @@ function ChatMeWorkspace() {
             if (parsedEv) {
               if (parsedEv.kind === 'meeting_signal') {
                 const sigAge = Date.now() - Date.parse(parsedEv.createdAt || createdAtIso);
-                if (!Number.isFinite(sigAge) || sigAge <= 90_000) {
+                if (!Number.isFinite(sigAge) || sigAge <= 180_000) {
                   liveEvents.push({ payload: parsedEv, createdAt: createdAtIso });
                 }
               } else {
@@ -1471,6 +1642,17 @@ function ChatMeWorkspace() {
             dueDate: String(td.dueDate || ''),
             priority: (td.priority as TaskPriority) || 'medium',
             status: (td.status as TaskStatus) || 'todo',
+            requesterUid: typeof td.requesterUid === 'string' ? td.requesterUid : undefined,
+            proofRequired: td.proofRequired === true ? true : undefined,
+            proofStatus:
+              td.proofStatus === 'none' ||
+              td.proofStatus === 'submitted' ||
+              td.proofStatus === 'accepted' ||
+              td.proofStatus === 'rejected'
+                ? td.proofStatus
+                : undefined,
+            acceptedProofId:
+              typeof td.acceptedProofId === 'string' ? td.acceptedProofId : undefined,
             createdAt: toIso(td.createdAt),
             updatedAt: toIso(td.updatedAt),
           };
@@ -3392,12 +3574,24 @@ function ChatMeWorkspace() {
             : false,
       });
     } catch {
-      setCallError(
-        callType === 'VIDEO'
-          ? 'Camera or microphone permission was denied. Please allow access to call.'
-          : 'Microphone permission was denied. Please allow microphone access to call.',
-      );
-      return;
+      if (callType === 'VIDEO') {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch {
+          setCallError('Microphone permission was denied. Please allow microphone access to call.');
+          return;
+        }
+      } else {
+        setCallError('Microphone permission was denied. Please allow microphone access to call.');
+        return;
+      }
     }
 
     const callId = makeClientId('call');
@@ -3553,8 +3747,24 @@ function ChatMeWorkspace() {
             : false,
       });
     } catch {
-      setCallError('Permission denied for microphone/camera.');
-      return;
+      if (call.callType === 'VIDEO') {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch {
+          setCallError('Permission denied for microphone/camera.');
+          return;
+        }
+      } else {
+        setCallError('Permission denied for microphone/camera.');
+        return;
+      }
     }
 
     const pc = new RTCPeerConnection(rtcConfigRef.current);
@@ -4252,6 +4462,7 @@ function ChatMeWorkspace() {
         parentMessageId?: string;
         isBot?: boolean;
         botButtons?: BotInteractiveButton[];
+        urgency?: MessageUrgency;
       },
     ) => {
       if (!userProfile) return;
@@ -4263,6 +4474,7 @@ function ChatMeWorkspace() {
       const expiresAt = ch
         ? computeDisappearingExpiryIso(ch.disappearingTtlSec, nowIso)
         : undefined;
+      const effectiveUrgency = extra?.urgency && extra.urgency !== 'normal' ? extra.urgency : undefined;
       const nextMsg: ChannelMessage = {
         id: msgId,
         channelId,
@@ -4275,6 +4487,7 @@ function ChatMeWorkspace() {
         seenByUids: [userProfile.uid],
         isBot: extra?.isBot,
         botButtons: extra?.botButtons,
+        urgency: effectiveUrgency,
         expiresAt,
         createdAt: nowIso,
       };
@@ -4302,6 +4515,7 @@ function ChatMeWorkspace() {
           ...(extra?.botButtons && extra.botButtons.length > 0
             ? { botButtons: extra.botButtons.slice(0, 6) }
             : {}),
+          ...(effectiveUrgency ? { urgency: effectiveUrgency } : {}),
           ...(expiresAt ? { expiresAt: Timestamp.fromDate(new Date(expiresAt)) } : {}),
           createdAt: serverTimestamp(),
         }).catch((err: unknown) => {
@@ -6404,14 +6618,14 @@ function ChatMeWorkspace() {
         createdAt: serverTimestamp(),
       })
         .then(() => {
-          // Clean up transient WebRTC signal packets after 25s so channelMessages stays compact
+          // Clean up transient WebRTC signal packets after 60s so slower mobile handshakes never lose SDP/ICE
           window.setTimeout(() => {
             if (canDeleteMessageUnderCompliance(enterprise.workspace).allowed) {
               void deleteDoc(doc(db, 'workspaces', wsId, 'channelMessages', docId)).catch(
                 () => undefined,
               );
             }
-          }, 25_000);
+          }, 60_000);
         })
         .catch(() => undefined);
     } else {
@@ -6718,6 +6932,14 @@ function ChatMeWorkspace() {
   const handleTaskStatusUpdate = (taskId: string, status: TaskStatus) => {
     const nowIso = new Date().toISOString();
     const existing = enterprise.tasks.find((t) => t.id === taskId);
+    if (existing) {
+      const gate = canTransitionTaskStatusWithProof(existing, status);
+      if (!gate.allowed) {
+        setProofSheetTaskId(existing.id);
+        setComplianceBanner(gate.reason || 'Attach and accept proof before marking Done.');
+        return;
+      }
+    }
     setEnterprise((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, status, updatedAt: nowIso } : t)),
@@ -8008,6 +8230,16 @@ function ChatMeWorkspace() {
                   dueDate: input.dueDate,
                   priority: input.priority as TaskPriority,
                   status: 'todo',
+                  ...(input.proofRequired
+                    ? {
+                        requesterUid: userProfile.uid,
+                        proofRequired: true,
+                        proofStatus: 'none' as const,
+                      }
+                    : {}),
+                  ...(input.blockedByIds && input.blockedByIds.length > 0
+                    ? { blockedByIds: input.blockedByIds }
+                    : {}),
                   createdAt: nowIso,
                   updatedAt: nowIso,
                 },
@@ -8040,6 +8272,16 @@ function ChatMeWorkspace() {
                 priority: input.priority,
                 status: 'todo',
                 dueDate: input.dueDate.slice(0, 32),
+                ...(input.proofRequired
+                  ? {
+                      requesterUid: fbUser.uid,
+                      proofRequired: true,
+                      proofStatus: 'none',
+                    }
+                  : {}),
+                ...(input.blockedByIds && input.blockedByIds.length > 0
+                  ? { blockedByIds: input.blockedByIds.slice(0, 10) }
+                  : {}),
                 createdByUid: fbUser.uid,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
@@ -8047,6 +8289,95 @@ function ChatMeWorkspace() {
             }
           }}
           onUpdateTaskStatus={handleTaskStatusUpdate}
+          promises={promises.filter((p) => p.workspaceId === (enterprise.workspace?.id || 'personal'))}
+          decisions={decisionReceipts.filter((d) => d.workspaceId === (enterprise.workspace?.id || 'personal'))}
+          proofSubmissionsByTaskId={proofSubmissionsByTaskId}
+          onOpenProofSheet={(task) => setProofSheetTaskId(task.id)}
+          onConfirmPromise={(promiseId) => {
+            const target = promises.find((p) => p.id === promiseId);
+            if (!target) return;
+            const res = confirmPromiseSide(target, userProfile.uid, new Date().toISOString());
+            if (!res.ok || !res.promise) {
+              setComplianceBanner(res.error || 'Could not confirm promise.');
+              return;
+            }
+            setPromises((prev) => prev.map((p) => (p.id === promiseId ? res.promise! : p)));
+            appendAuditLog('promise.confirmed', target.title, `Status: ${res.promise.status}`);
+            if (!isDemoMode && fbUser && fbUser.emailVerified && target.workspaceId !== 'personal') {
+              void updateDoc(doc(db, 'workspaces', target.workspaceId, 'promises', promiseId), {
+                status: res.promise.status,
+                ...(res.promise.promiserConfirmedAt ? { promiserConfirmedAt: serverTimestamp() } : {}),
+                ...(res.promise.requesterConfirmedAt ? { requesterConfirmedAt: serverTimestamp() } : {}),
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onOpenReschedulePromise={(p) => setRescheduleTarget(p)}
+          onFulfillPromise={(promiseId) => {
+            const target = promises.find((p) => p.id === promiseId);
+            if (!target) return;
+            const nowIso = new Date().toISOString();
+            setPromises((prev) =>
+              prev.map((p) => (p.id === promiseId ? { ...p, status: 'fulfilled', updatedAt: nowIso } : p)),
+            );
+            appendAuditLog('promise.fulfilled', target.title, `Completed by ${userProfile.displayName}`);
+            if (!isDemoMode && fbUser && fbUser.emailVerified && target.workspaceId !== 'personal') {
+              void updateDoc(doc(db, 'workspaces', target.workspaceId, 'promises', promiseId), {
+                status: 'fulfilled',
+                updatedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onOpenCreateDecision={() => {
+            const ch = workspaceChannels[0];
+            setDecisionDraftModal({
+              channelId: ch?.id || 'general',
+              channelName: ch?.name || 'general',
+            });
+          }}
+          onViewDecision={(d) => setViewingDecisionId(d.id)}
+          onOpenNeedsMeItem={(item: NeedsMeItem) => {
+            if (item.key.startsWith('do:ripple:')) {
+              setWorkHubSubTab('ripple');
+            } else if (item.key.includes(':expense:')) {
+              setExpenseServerMsg(null);
+              setViewingExpenseId(item.entityId);
+            } else if (item.entityType === 'promise') {
+              setWorkHubSubTab('promises');
+            } else if (item.entityType === 'proof' || item.entityType === 'task') {
+              const found = enterprise.tasks.find((t) => t.id === item.entityId);
+              if (found && found.proofRequired) {
+                setProofSheetTaskId(found.id);
+              } else {
+                setWorkHubSubTab('tasks');
+              }
+            } else if (item.entityType === 'decision') {
+              setViewingDecisionId(item.entityId);
+            } else if (item.entityType === 'approval') {
+              setWorkHubSubTab('approvals');
+            }
+          }}
+          currentRole={
+            enterprise.members.find((m) => m.uid === userProfile.uid)?.role || 'owner'
+          }
+          expenses={expenses.filter((e) => e.workspaceId === (enterprise.workspace?.id || 'personal'))}
+          roleExpenseLimits={roleExpenseLimits}
+          onOpenCreateExpense={() => {
+            const ch = workspaceChannels[0];
+            setCreateExpenseModal({
+              channelId: ch?.id || 'general',
+              channelName: ch?.name || 'general',
+            });
+          }}
+          onOpenExpense={(exp) => {
+            setExpenseServerMsg(null);
+            setViewingExpenseId(exp.id);
+          }}
+          onOpenPhase2Settings={() => setPhase2SettingsOpen(true)}
+          onSendRippleUpdate={(channelId, body, blockerTaskId) => {
+            postChannelMessage(channelId, body, { urgency: 'urgent' });
+            appendAuditLog('ripple.update_sent', blockerTaskId, `Posted delay update to #${workspaceChannels.find((c) => c.id === channelId)?.name || channelId}`);
+          }}
           onCreateApproval={(input) => {
             const nowIso = new Date().toISOString();
             const apprId = makeClientId('appr');
@@ -8500,7 +8831,7 @@ function ChatMeWorkspace() {
             activeThreadRootId={activeThreadRootId}
             onBack={() => setActiveChannelId(null)}
             onOpenThread={(msgId) => setActiveThreadRootId(msgId)}
-            onSendMessage={(body, scheduleAtIso) => {
+            onSendMessage={(body, scheduleAtIso, urgency = 'normal') => {
               if (scheduleAtIso && Date.parse(scheduleAtIso) > Date.now()) {
                 setEnterprise((prev) => ({
                   ...prev,
@@ -8522,7 +8853,39 @@ function ChatMeWorkspace() {
                 return;
               }
               if (runSlashCommandInChannel(activeChannel.id, body)) return;
-              postChannelMessage(activeChannel.id, body);
+              if (urgency === 'urgent' || urgency === 'safety') {
+                const weekKey = getIsoWeekKey(new Date());
+                const counterKey = `${userProfile.uid}_${weekKey}`;
+                const result = consumeUrgencySlot(
+                  urgencyCounters[counterKey],
+                  userProfile.uid,
+                  urgency,
+                  urgencyQuotaDefault,
+                  new Date(),
+                );
+                if (!result.allowed) {
+                  setComplianceBanner(result.error || 'Weekly urgent alert budget used.');
+                  return;
+                }
+                if (result.counter) {
+                  setUrgencyCounters((prev) => ({ ...prev, [counterKey]: result.counter! }));
+                  const wsId = enterprise.workspace?.id || 'personal';
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                    void setDoc(doc(db, 'workspaces', wsId, 'urgencyCounters', counterKey), {
+                      ...result.counter,
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                }
+                if (urgency === 'safety') {
+                  appendAuditLog(
+                    'urgency.safety_bypass',
+                    `#${activeChannel.name}`,
+                    `Safety emergency alert sent by ${userProfile.displayName} (bypasses quota)`,
+                  );
+                }
+              }
+              postChannelMessage(activeChannel.id, body, { urgency });
             }}
             onDeleteMessage={(msgId) => {
               const check = canDeleteMessageUnderCompliance(enterprise.workspace!);
@@ -8712,6 +9075,60 @@ function ChatMeWorkspace() {
               })
             }
             onStartGroupCall={(callType) => handleStartGroupCall(activeChannel.id, callType)}
+            promises={promises.filter((p) => p.channelId === activeChannel.id)}
+            decisions={decisionReceipts.filter((d) => d.workspaceId === (enterprise.workspace?.id || 'personal'))}
+            onTrackPromise={(msg, candidate) => {
+              const otherMember = enterprise.members.find((m) => m.uid !== msg.senderUid);
+              const defaultRequesterUid =
+                msg.senderUid === userProfile.uid
+                  ? otherMember?.uid || userProfile.uid
+                  : userProfile.uid;
+              setPromiseDraftModal({
+                sourceMessageId: msg.id,
+                sourceMessageText: msg.body,
+                channelId: activeChannel.id,
+                initialTitle: candidate?.title || msg.body.slice(0, 80),
+                initialDueDate:
+                  candidate?.dueDate || new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10),
+                defaultPromiserUid: msg.senderUid,
+                defaultRequesterUid,
+                sourceLabel: candidate?.source || 'manual',
+              });
+            }}
+            onConfirmPromise={(promiseId) => {
+              const target = promises.find((p) => p.id === promiseId);
+              if (!target) return;
+              const res = confirmPromiseSide(target, userProfile.uid, new Date().toISOString());
+              if (!res.ok || !res.promise) {
+                setComplianceBanner(res.error || 'Could not confirm promise.');
+                return;
+              }
+              setPromises((prev) => prev.map((p) => (p.id === promiseId ? res.promise! : p)));
+              appendAuditLog('promise.confirmed', target.title, `Status: ${res.promise.status}`);
+            }}
+            onReschedulePromise={(p) => setRescheduleTarget(p)}
+            onCreateDecisionFromMessage={(msg) =>
+              setDecisionDraftModal({
+                channelId: activeChannel.id,
+                channelName: activeChannel.name,
+                linkedMessageId: msg.id,
+                linkedMessageText: msg.body,
+              })
+            }
+            onViewDecision={(d) => setViewingDecisionId(d.id)}
+            urgencyStatus={getUrgencyBudgetStatus(
+              urgencyCounters[`${userProfile.uid}_${getIsoWeekKey(new Date())}`],
+              urgencyQuotaDefault,
+              new Date(),
+            )}
+            onCreateExpenseFromMessage={(msg) =>
+              setCreateExpenseModal({
+                channelId: activeChannel.id,
+                channelName: activeChannel.name,
+                sourceMessageId: msg.id,
+                initialJustification: msg.body.slice(0, 300),
+              })
+            }
           />
 
           <ThreadDrawer
@@ -9662,7 +10079,7 @@ function ChatMeWorkspace() {
             : undefined
         }
         planTier={subscription.tier}
-        rtcConfig={rtcConfigRef.current}
+        rtcConfig={rtcConfigState}
         incomingSignals={
           activeLiveCallId
             ? meetingSignals.filter((s) => s.callId === activeLiveCallId)
@@ -9820,6 +10237,714 @@ function ChatMeWorkspace() {
           });
         }}
       />
+
+      {/* Strictly Additive Phase 1 Business Workflow Sheets */}
+      {(() => {
+        const peopleOptions: PersonOption[] = (() => {
+          const map = new Map<string, PersonOption>();
+          map.set(userProfile.uid, { uid: userProfile.uid, label: `${userProfile.displayName} (Me)` });
+          for (const m of enterprise.members) {
+            if (!map.has(m.uid)) map.set(m.uid, { uid: m.uid, label: m.displayName });
+          }
+          for (const c of contacts) {
+            if (!map.has(c.contactUid)) map.set(c.contactUid, { uid: c.contactUid, label: c.displayName });
+          }
+          return Array.from(map.values());
+        })();
+
+        const proofTask = proofSheetTaskId
+          ? enterprise.tasks.find((t) => t.id === proofSheetTaskId) || null
+          : null;
+        const viewingDecision = viewingDecisionId
+          ? decisionReceipts.find((d) => d.id === viewingDecisionId) || null
+          : null;
+        const isWsAdmin =
+          currentWorkspaceMember?.role === 'owner' || currentWorkspaceMember?.role === 'admin';
+
+        return (
+          <>
+            {promiseDraftModal && (
+              <CreatePromiseSheet
+                initialTitle={promiseDraftModal.initialTitle}
+                initialDueDate={promiseDraftModal.initialDueDate}
+                sourceMessageText={promiseDraftModal.sourceMessageText}
+                sourceMessageId={promiseDraftModal.sourceMessageId}
+                channelId={promiseDraftModal.channelId}
+                defaultPromiserUid={promiseDraftModal.defaultPromiserUid}
+                defaultRequesterUid={promiseDraftModal.defaultRequesterUid}
+                people={peopleOptions}
+                sourceLabel={promiseDraftModal.sourceLabel}
+                onClose={() => setPromiseDraftModal(null)}
+                onConfirmCreate={(input) => {
+                  const nowIso = new Date().toISOString();
+                  const promiseId = makeClientId('prom');
+                  const wsId = enterprise.workspace?.id || 'personal';
+                  const promiserConfirmed = input.promiserUid === userProfile.uid ? nowIso : undefined;
+                  const requesterConfirmed = input.requesterUid === userProfile.uid ? nowIso : undefined;
+                  const isSelf = input.promiserUid === input.requesterUid;
+                  const newPromise: BusinessPromise = {
+                    id: promiseId,
+                    workspaceId: wsId,
+                    channelId: input.channelId,
+                    sourceMessageId: input.sourceMessageId,
+                    title: input.title,
+                    promiserUid: input.promiserUid,
+                    promiserName: input.promiserName,
+                    requesterUid: input.requesterUid,
+                    requesterName: input.requesterName,
+                    dueDate: input.dueDate,
+                    status: isSelf ? 'active' : 'pending_confirmation',
+                    promiserConfirmedAt: promiserConfirmed,
+                    requesterConfirmedAt: requesterConfirmed,
+                    revisionCount: 0,
+                    revisions: [],
+                    proofRequired: input.proofRequired || undefined,
+                    proofStatus: input.proofRequired ? 'none' : undefined,
+                    createdByUid: userProfile.uid,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  };
+                  setPromises((prev) => [newPromise, ...prev]);
+                  appendAuditLog('promise.created', input.title, `Due ${input.dueDate}`);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                    void setDoc(doc(db, 'workspaces', wsId, 'promises', promiseId), {
+                      id: promiseId,
+                      workspaceId: wsId,
+                      channelId: input.channelId,
+                      sourceMessageId: input.sourceMessageId,
+                      title: input.title,
+                      promiserUid: input.promiserUid,
+                      promiserName: input.promiserName,
+                      requesterUid: input.requesterUid,
+                      requesterName: input.requesterName,
+                      dueDate: input.dueDate,
+                      status: 'pending_confirmation',
+                      ...(promiserConfirmed ? { promiserConfirmedAt: serverTimestamp() } : {}),
+                      ...(requesterConfirmed ? { requesterConfirmedAt: serverTimestamp() } : {}),
+                      revisionCount: 0,
+                      ...(input.proofRequired ? { proofRequired: true, proofStatus: 'none' } : {}),
+                      createdByUid: fbUser.uid,
+                      createdAt: serverTimestamp(),
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                }}
+              />
+            )}
+
+            {rescheduleTarget && (
+              <ReschedulePromiseSheet
+                promise={rescheduleTarget}
+                onClose={() => setRescheduleTarget(null)}
+                onSubmit={(promiseId, newDueDate, reason) => {
+                  const target = promises.find((p) => p.id === promiseId);
+                  if (!target) return { ok: false, error: 'Promise not found.' };
+                  const revId = makeClientId('rev');
+                  const nowIso = new Date().toISOString();
+                  const res = reschedulePromise(
+                    target,
+                    userProfile.uid,
+                    userProfile.displayName,
+                    newDueDate,
+                    reason,
+                    revId,
+                    nowIso,
+                  );
+                  if (!res.ok || !res.promise || !res.revision) {
+                    return { ok: false, error: res.error };
+                  }
+                  setPromises((prev) => prev.map((p) => (p.id === promiseId ? res.promise! : p)));
+                  appendAuditLog('promise.rescheduled', target.title, `${target.dueDate} -> ${newDueDate}`);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && target.workspaceId !== 'personal') {
+                    void setDoc(
+                      doc(db, 'workspaces', target.workspaceId, 'promises', promiseId, 'revisions', revId),
+                      {
+                        id: revId,
+                        changedByUid: fbUser.uid,
+                        changedByName: userProfile.displayName.slice(0, 80),
+                        previousDueDate: target.dueDate,
+                        newDueDate,
+                        reason: reason.trim().slice(0, 500),
+                        createdAt: serverTimestamp(),
+                      },
+                    ).catch(() => undefined);
+                    void updateDoc(doc(db, 'workspaces', target.workspaceId, 'promises', promiseId), {
+                      dueDate: newDueDate,
+                      status: res.promise.status,
+                      revisionCount: res.promise.revisionCount,
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                  return { ok: true };
+                }}
+              />
+            )}
+
+            {proofTask && (
+              <ProofToCloseSheet
+                task={proofTask}
+                submissions={proofSubmissionsByTaskId[proofTask.id] || []}
+                currentUid={userProfile.uid}
+                isAdmin={isWsAdmin}
+                onClose={() => setProofSheetTaskId(null)}
+                onSubmitProof={(input) => {
+                  const check = validateProofSubmissionInput(input);
+                  if (!check.ok) return check;
+                  const proofId = makeClientId('prf');
+                  const nowIso = new Date().toISOString();
+                  const sub: ProofSubmission = {
+                    id: proofId,
+                    taskId: input.taskId,
+                    submittedByUid: userProfile.uid,
+                    submittedByName: userProfile.displayName,
+                    kind: input.kind,
+                    label: input.label,
+                    urlOrRef: input.urlOrRef,
+                    note: input.note,
+                    reviewStatus: 'pending',
+                    createdAt: nowIso,
+                  };
+                  setProofSubmissionsByTaskId((prev) => ({
+                    ...prev,
+                    [input.taskId]: [sub, ...(prev[input.taskId] || [])],
+                  }));
+                  setEnterprise((prev) => ({
+                    ...prev,
+                    tasks: prev.tasks.map((t) =>
+                      t.id === input.taskId
+                        ? { ...t, proofStatus: 'submitted', updatedAt: nowIso }
+                        : t,
+                    ),
+                  }));
+                  appendAuditLog('proof.submitted', proofTask.title, input.label);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && proofTask.workspaceId !== 'personal') {
+                    void setDoc(
+                      doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id, 'proofSubmissions', proofId),
+                      {
+                        id: proofId,
+                        taskId: proofTask.id,
+                        submittedByUid: fbUser.uid,
+                        submittedByName: userProfile.displayName.slice(0, 80),
+                        kind: input.kind,
+                        label: input.label.slice(0, 120),
+                        urlOrRef: input.urlOrRef.slice(0, 1024),
+                        ...(input.note ? { note: input.note.slice(0, 500) } : {}),
+                        reviewStatus: 'pending',
+                        createdAt: serverTimestamp(),
+                      },
+                    ).catch(() => undefined);
+                    void updateDoc(doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id), {
+                      proofStatus: 'submitted',
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                  return { ok: true };
+                }}
+                onReviewProof={(subId, decision, reason) => {
+                  const list = proofSubmissionsByTaskId[proofTask.id] || [];
+                  const targetSub = list.find((s) => s.id === subId);
+                  if (!targetSub) return { ok: false, error: 'Proof submission not found.' };
+                  const nowIso = new Date().toISOString();
+                  const res = reviewProofSubmission(
+                    targetSub,
+                    proofTask,
+                    userProfile.uid,
+                    userProfile.displayName,
+                    isWsAdmin,
+                    decision,
+                    reason,
+                    nowIso,
+                  );
+                  if (!res.ok || !res.submission || !res.task) {
+                    return { ok: false, error: res.error };
+                  }
+                  setProofSubmissionsByTaskId((prev) => ({
+                    ...prev,
+                    [proofTask.id]: (prev[proofTask.id] || []).map((s) =>
+                      s.id === subId ? res.submission! : s,
+                    ),
+                  }));
+                  setEnterprise((prev) => ({
+                    ...prev,
+                    tasks: prev.tasks.map((t) => (t.id === proofTask.id ? res.task! : t)),
+                  }));
+                  appendAuditLog(`proof.${decision}`, proofTask.title, reason || 'Reviewed');
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && proofTask.workspaceId !== 'personal') {
+                    void updateDoc(
+                      doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id, 'proofSubmissions', subId),
+                      {
+                        reviewStatus: decision,
+                        reviewedByUid: fbUser.uid,
+                        reviewedByName: userProfile.displayName.slice(0, 80),
+                        ...(reason.trim() ? { reviewReason: reason.trim().slice(0, 500) } : {}),
+                        reviewedAt: serverTimestamp(),
+                      },
+                    ).catch(() => undefined);
+                    void updateDoc(doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id), {
+                      status: res.task.status,
+                      proofStatus: res.task.proofStatus,
+                      ...(res.task.acceptedProofId ? { acceptedProofId: res.task.acceptedProofId } : {}),
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                  return { ok: true };
+                }}
+              />
+            )}
+
+            {decisionDraftModal && (
+              <CreateDecisionSheet
+                channelId={decisionDraftModal.channelId}
+                channelName={decisionDraftModal.channelName}
+                linkedMessageId={decisionDraftModal.linkedMessageId}
+                linkedMessageText={decisionDraftModal.linkedMessageText}
+                supersedesDecision={decisionDraftModal.supersedesDecision}
+                people={peopleOptions}
+                currentUid={userProfile.uid}
+                onClose={() => setDecisionDraftModal(null)}
+                onCreate={(input) => {
+                  const decId = makeClientId('dec');
+                  const wsId = enterprise.workspace?.id || 'personal';
+                  const nowIso = new Date().toISOString();
+                  const keywords = extractDecisionKeywords(`${input.title} ${input.whatWasDecided}`);
+                  const newDec: DecisionReceipt = {
+                    id: decId,
+                    workspaceId: wsId,
+                    channelId: input.channelId,
+                    title: input.title,
+                    whatWasDecided: input.whatWasDecided,
+                    why: input.why,
+                    linkedMessageIds: input.linkedMessageIds,
+                    requiredSigners: input.requiredSigners,
+                    signoffs: [],
+                    status: 'awaiting_signoff',
+                    keywords,
+                    createdByUid: userProfile.uid,
+                    createdByName: userProfile.displayName,
+                    createdAt: nowIso,
+                  };
+                  setDecisionReceipts((prev) => {
+                    const updated = input.supersedesDecisionId
+                      ? prev.map((d) =>
+                          d.id === input.supersedesDecisionId ? supersedeDecision(d, decId) : d,
+                        )
+                      : prev;
+                    return [newDec, ...updated];
+                  });
+                  setViewingDecisionId(decId);
+                  appendAuditLog('decision.created', input.title, `Signers: ${input.requiredSigners.length}`);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                    void setDoc(doc(db, 'workspaces', wsId, 'decisionReceipts', decId), {
+                      id: decId,
+                      workspaceId: wsId,
+                      channelId: input.channelId,
+                      title: input.title,
+                      whatWasDecided: input.whatWasDecided,
+                      why: input.why,
+                      linkedMessageIds: input.linkedMessageIds,
+                      requiredSigners: input.requiredSigners,
+                      status: 'awaiting_signoff',
+                      keywords,
+                      createdByUid: fbUser.uid,
+                      createdByName: userProfile.displayName.slice(0, 80),
+                      createdAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                    if (input.supersedesDecisionId) {
+                      void updateDoc(
+                        doc(db, 'workspaces', wsId, 'decisionReceipts', input.supersedesDecisionId),
+                        { status: 'superseded', supersededById: decId },
+                      ).catch(() => undefined);
+                    }
+                  }
+                }}
+              />
+            )}
+
+            {viewingDecision && (
+              <ViewDecisionSheet
+                decision={viewingDecision}
+                currentUid={userProfile.uid}
+                onClose={() => setViewingDecisionId(null)}
+                onVote={(decisionId, vote: DecisionVote, note) => {
+                  const nowIso = new Date().toISOString();
+                  setDecisionReceipts((prev) =>
+                    prev.map((d) => {
+                      if (d.id !== decisionId) return d;
+                      const rest = d.signoffs.filter((s) => s.uid !== userProfile.uid);
+                      return {
+                        ...d,
+                        signoffs: [
+                          ...rest,
+                          {
+                            uid: userProfile.uid,
+                            displayName: userProfile.displayName,
+                            vote,
+                            note: note || undefined,
+                            signedAt: nowIso,
+                          },
+                        ],
+                      };
+                    }),
+                  );
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && viewingDecision.workspaceId !== 'personal') {
+                    void setDoc(
+                      doc(
+                        db,
+                        'workspaces',
+                        viewingDecision.workspaceId,
+                        'decisionReceipts',
+                        decisionId,
+                        'signoffs',
+                        fbUser.uid,
+                      ),
+                      {
+                        uid: fbUser.uid,
+                        displayName: userProfile.displayName.slice(0, 80),
+                        vote,
+                        ...(note ? { note: note.slice(0, 500) } : {}),
+                        signedAt: serverTimestamp(),
+                      },
+                    ).catch(() => undefined);
+                  }
+                }}
+                onFinalize={(decisionId) => {
+                  const target = decisionReceipts.find((d) => d.id === decisionId);
+                  if (!target) return { ok: false, error: 'Decision not found.' };
+                  const check = canFinalizeDecision(target);
+                  if (!check.allowed) return { ok: false, error: check.reason };
+                  const nowIso = new Date().toISOString();
+                  setDecisionReceipts((prev) =>
+                    prev.map((d) =>
+                      d.id === decisionId ? { ...d, status: 'finalized', finalizedAt: nowIso } : d,
+                    ),
+                  );
+                  appendAuditLog('decision.finalized', target.title, `${target.signoffs.length} sign-offs`);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && target.workspaceId !== 'personal') {
+                    void updateDoc(doc(db, 'workspaces', target.workspaceId, 'decisionReceipts', decisionId), {
+                      status: 'finalized',
+                      finalizedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                  return { ok: true };
+                }}
+                onStartSupersede={(dec) => {
+                  setViewingDecisionId(null);
+                  const ch = workspaceChannels.find((c) => c.id === dec.channelId);
+                  setDecisionDraftModal({
+                    channelId: dec.channelId,
+                    channelName: ch?.name || 'general',
+                    supersedesDecision: dec,
+                  });
+                }}
+              />
+            )}
+
+            {/* Strictly Additive Phase 2 Modals */}
+            {createExpenseModal && (
+              <CreateExpenseSheet
+                open={Boolean(createExpenseModal)}
+                onClose={() => setCreateExpenseModal(null)}
+                members={enterprise.members}
+                currentUid={userProfile.uid}
+                channelId={createExpenseModal.channelId}
+                channelName={createExpenseModal.channelName}
+                sourceMessageId={createExpenseModal.sourceMessageId}
+                initialJustification={createExpenseModal.initialJustification}
+                onSubmit={(draft) => {
+                  const nowIso = new Date().toISOString();
+                  const expId = makeClientId('exp');
+                  const wsId = enterprise.workspace?.id || 'personal';
+                  const evId = makeClientId('pev');
+                  const newExpense: ExpenseRequest = {
+                    id: expId,
+                    workspaceId: wsId,
+                    channelId: draft.channelId,
+                    sourceMessageId: draft.sourceMessageId,
+                    title: draft.title,
+                    vendor: draft.vendor,
+                    category: draft.category,
+                    justification: draft.justification,
+                    amountMinor: draft.amountMinor,
+                    currency: draft.currency,
+                    requesterUid: userProfile.uid,
+                    requesterName: userProfile.displayName,
+                    approverUid: draft.approverUid,
+                    approverName: draft.approverName,
+                    status: 'requested',
+                    receiptUrlOrRef: draft.receiptUrlOrRef,
+                    verificationMode: 'unverified',
+                    paymentEvents: [
+                      {
+                        id: evId,
+                        actorUidOrSystem: userProfile.uid,
+                        actorName: userProfile.displayName,
+                        event: 'requested',
+                        detail: `Requested ${draft.currency} ${(draft.amountMinor / 100).toLocaleString()} for ${draft.vendor}`,
+                        createdAt: nowIso,
+                      },
+                    ],
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
+                  };
+                  setExpenses((prev) => [newExpense, ...prev]);
+                  appendAuditLog('expense.requested', draft.title, `${draft.currency} ${(draft.amountMinor / 100).toLocaleString()}`);
+                  if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                    void setDoc(doc(db, 'workspaces', wsId, 'expenses', expId), {
+                      id: expId,
+                      workspaceId: wsId,
+                      channelId: draft.channelId,
+                      ...(draft.sourceMessageId ? { sourceMessageId: draft.sourceMessageId } : {}),
+                      title: draft.title,
+                      vendor: draft.vendor,
+                      category: draft.category,
+                      justification: draft.justification,
+                      amountMinor: draft.amountMinor,
+                      currency: draft.currency,
+                      requesterUid: fbUser.uid,
+                      requesterName: userProfile.displayName.slice(0, 80),
+                      approverUid: draft.approverUid,
+                      approverName: draft.approverName.slice(0, 80),
+                      status: 'requested',
+                      ...(draft.receiptUrlOrRef ? { receiptUrlOrRef: draft.receiptUrlOrRef } : {}),
+                      verificationMode: 'unverified',
+                      createdAt: serverTimestamp(),
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                    void setDoc(doc(db, 'workspaces', wsId, 'expenses', expId, 'paymentEvents', evId), {
+                      id: evId,
+                      actorUidOrSystem: fbUser.uid,
+                      actorName: userProfile.displayName.slice(0, 80),
+                      event: 'requested',
+                      detail: `Requested ${draft.currency} ${(draft.amountMinor / 100).toLocaleString()} for ${draft.vendor}`.slice(0, 500),
+                      createdAt: serverTimestamp(),
+                    }).catch(() => undefined);
+                  }
+                  setExpenseServerMsg(null);
+                  setViewingExpenseId(expId);
+                }}
+              />
+            )}
+
+            <ViewExpenseSheet
+              expense={expenses.find((e) => e.id === viewingExpenseId) || null}
+              onClose={() => {
+                setViewingExpenseId(null);
+                setExpenseServerMsg(null);
+              }}
+              currentUid={userProfile.uid}
+              currentRole={
+                enterprise.members.find((m) => m.uid === userProfile.uid)?.role || 'owner'
+              }
+              roleLimits={roleExpenseLimits}
+              busy={expenseBusy}
+              serverMessage={expenseServerMsg}
+              onDecide={(expenseId, decision, comment) => {
+                const target = expenses.find((e) => e.id === expenseId);
+                if (!target) return { ok: false, error: 'Expense not found.' };
+                const actorRole =
+                  enterprise.members.find((m) => m.uid === userProfile.uid)?.role || 'owner';
+                const evId = makeClientId('pev');
+                const res = applyExpenseApproval(
+                  target,
+                  userProfile.uid,
+                  userProfile.displayName,
+                  actorRole,
+                  decision,
+                  comment,
+                  roleExpenseLimits,
+                  new Date().toISOString(),
+                  evId,
+                );
+                if (!res.ok || !res.expense) {
+                  return { ok: false, error: res.error };
+                }
+                setExpenses((prev) => prev.map((e) => (e.id === expenseId ? res.expense! : e)));
+                appendAuditLog(`expense.${decision}`, target.title, res.event?.detail || '');
+                if (!isDemoMode && fbUser && fbUser.emailVerified && target.workspaceId !== 'personal') {
+                  void updateDoc(doc(db, 'workspaces', target.workspaceId, 'expenses', expenseId), {
+                    status: res.expense.status,
+                    approverUid: fbUser.uid,
+                    approverName: userProfile.displayName.slice(0, 80),
+                    ...(res.expense.approvalLimitSnapshot
+                      ? { approvalLimitSnapshot: res.expense.approvalLimitSnapshot }
+                      : {}),
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => undefined);
+                  if (res.event) {
+                    void setDoc(
+                      doc(db, 'workspaces', target.workspaceId, 'expenses', expenseId, 'paymentEvents', evId),
+                      { ...res.event, createdAt: serverTimestamp() },
+                    ).catch(() => undefined);
+                  }
+                }
+                return { ok: true };
+              }}
+              onStartCheckout={async (exp) => {
+                setExpenseBusy(true);
+                setExpenseServerMsg(null);
+                try {
+                  const txRef = `chme_${exp.id}_${Date.now().toString(36)}`.replace(/[^a-zA-Z0-9_-]/g, '');
+                  const evId = makeClientId('pev');
+                  const started = startExpenseCheckout(
+                    exp,
+                    txRef,
+                    userProfile.uid,
+                    userProfile.displayName,
+                    new Date().toISOString(),
+                    evId,
+                  );
+                  if (!started.ok || !started.expense) {
+                    setExpenseServerMsg(started.error || 'Cannot initialize checkout.');
+                    return;
+                  }
+                  setExpenses((prev) => prev.map((e) => (e.id === exp.id ? started.expense! : e)));
+                  const idToken = !isDemoMode && fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+                  const resp = await fetch('/api/payments/flw/init', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                    },
+                    body: JSON.stringify({
+                      expenseId: exp.id,
+                      workspaceId: exp.workspaceId,
+                      txRef,
+                      amountMinor: exp.amountMinor,
+                      currency: exp.currency,
+                      email: userProfile.email || undefined,
+                      title: exp.title,
+                      returnUrl: window.location.origin,
+                    }),
+                  });
+                  const data = (await resp.json()) as {
+                    ok?: boolean;
+                    mode?: 'unconfigured' | 'checkout';
+                    checkoutUrl?: string;
+                    message?: string;
+                    error?: string;
+                  };
+                  if (!resp.ok || data.ok === false) {
+                    setExpenseServerMsg(data.error || 'Could not start Flutterwave checkout.');
+                    return;
+                  }
+                  if (data.mode === 'unconfigured') {
+                    setExpenseServerMsg(
+                      data.message ||
+                        'Flutterwave is not configured on this server yet. Status remains pending verification.',
+                    );
+                    return;
+                  }
+                  if (data.mode === 'checkout' && data.checkoutUrl) {
+                    setExpenseServerMsg(
+                      `Checkout initialized (${txRef}). Complete payment at Flutterwave, then return and click Check Verification.`,
+                    );
+                  }
+                } catch {
+                  setExpenseServerMsg('Could not reach payment server. Expense remains pending verification.');
+                } finally {
+                  setExpenseBusy(false);
+                }
+              }}
+              onVerifyPayment={async (exp) => {
+                if (!exp.flwTxRef) return;
+                setExpenseBusy(true);
+                setExpenseServerMsg(null);
+                try {
+                  const idToken = !isDemoMode && fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+                  const resp = await fetch('/api/payments/flw/verify', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                    },
+                    body: JSON.stringify({
+                      txRef: exp.flwTxRef,
+                      transactionId: exp.flwTransactionId,
+                      expectedAmountMinor: exp.amountMinor,
+                      expectedCurrency: exp.currency,
+                    }),
+                  });
+                  const data = (await resp.json()) as {
+                    ok?: boolean;
+                    mode?: 'unconfigured' | 'verified_api' | 'verified_webhook';
+                    verified?: boolean;
+                    transactionId?: string;
+                    amountMinor?: number;
+                    currency?: ExpenseCurrency;
+                    detail?: string;
+                    message?: string;
+                    error?: string;
+                  };
+                  if (!resp.ok || data.ok === false) {
+                    setExpenseServerMsg(data.error || 'Could not verify payment right now.');
+                    return;
+                  }
+                  if (data.mode === 'unconfigured') {
+                    setExpenseServerMsg(
+                      data.message ||
+                        'Verification unavailable until FLUTTERWAVE_SECRET_KEY is configured on this server.',
+                    );
+                    return;
+                  }
+                  const evId = makeClientId('pev');
+                  const applied = applyVerifiedExpensePayment(
+                    exp,
+                    {
+                      verified: Boolean(data.verified),
+                      txRef: exp.flwTxRef,
+                      transactionId: data.transactionId,
+                      amountMinor: data.amountMinor || 0,
+                      currency: data.currency || exp.currency,
+                      mode: data.mode === 'verified_webhook' ? 'verified_webhook' : 'verified_api',
+                      detail: data.detail,
+                    },
+                    new Date().toISOString(),
+                    evId,
+                  );
+                  if (applied.ok && applied.expense) {
+                    setExpenses((prev) => prev.map((e) => (e.id === exp.id ? applied.expense! : e)));
+                    setExpenseServerMsg(
+                      data.verified
+                        ? 'Payment verified by server and locked as Paid.'
+                        : data.detail || 'Payment not confirmed yet. Remains pending verification.',
+                    );
+                  } else {
+                    setExpenseServerMsg(applied.error || 'Verification did not match this expense.');
+                  }
+                } catch {
+                  setExpenseServerMsg('Could not reach verification endpoint. Status remains pending verification.');
+                } finally {
+                  setExpenseBusy(false);
+                }
+              }}
+            />
+
+            <Phase2SettingsSheet
+              open={phase2SettingsOpen}
+              onClose={() => setPhase2SettingsOpen(false)}
+              urgencyQuotaDefault={urgencyQuotaDefault}
+              roleExpenseLimits={roleExpenseLimits}
+              onSave={(nextQuota, nextLimits) => {
+                setUrgencyQuotaDefault(nextQuota);
+                setRoleExpenseLimits(nextLimits);
+                appendAuditLog(
+                  'workspace.phase2_limits_updated',
+                  enterprise.workspace?.name || 'Workspace',
+                  `Weekly urgent quota set to ${nextQuota}`,
+                );
+                const wsId = enterprise.workspace?.id || 'personal';
+                if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                  void updateDoc(doc(db, 'workspaces', wsId), {
+                    urgencyQuotaDefault: nextQuota,
+                    roleExpenseLimits: nextLimits,
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => undefined);
+                }
+              }}
+            />
+          </>
+        );
+      })()}
     </div>
   );
 }

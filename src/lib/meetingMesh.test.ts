@@ -4,9 +4,11 @@ import {
   assembleSdpChunk,
   formatMeetingTranscriptText,
   formatPeerConnectionLabel,
+  isSignalFresh,
   parseIceCandidatesPayload,
   parseMeetingCodeOrUrl,
   shouldInitiatePeerOffer,
+  splitIceCandidatesForBus,
   splitSdpIntoChunks,
 } from './meetingMesh';
 
@@ -80,3 +82,29 @@ test('formatMeetingTranscriptText outputs notes, actions, polls, and chat', () =
   assert.equal(formatPeerConnectionLabel('connected'), 'Connected');
   assert.equal(formatPeerConnectionLabel('failed'), 'Blocked (TURN needed)');
 });
+
+test('splitIceCandidatesForBus keeps every batch compact and preserves all candidates', () => {
+  const candidates: RTCIceCandidateInit[] = Array.from({ length: 16 }, (_, idx) => ({
+    candidate: `candidate:${idx} 1 udp 2122260223 192.168.1.${idx + 10} 54321 typ host generation 0 ufrag abcd network-id 1 network-cost 10`,
+    sdpMid: '0',
+    sdpMLineIndex: 0,
+  }));
+  const batches = splitIceCandidatesForBus(candidates, 600);
+  assert.ok(batches.length >= 2);
+  for (const batch of batches) {
+    assert.ok(JSON.stringify(batch).length <= 600);
+  }
+  const flattened = batches.flat();
+  assert.equal(flattened.length, candidates.length);
+  assert.equal(flattened[0].candidate, candidates[0].candidate);
+  assert.equal(flattened[15].candidate, candidates[15].candidate);
+});
+
+test('isSignalFresh allows clock skew ahead and rejects stale packets', () => {
+  const now = Date.parse('2026-12-23T10:00:00.000Z');
+  assert.equal(isSignalFresh('2026-12-23T10:02:00.000Z', now), true); // remote clock 2m ahead
+  assert.equal(isSignalFresh('2026-12-23T09:58:00.000Z', now), true); // 2m old
+  assert.equal(isSignalFresh('2026-12-23T09:55:00.000Z', now), false); // 5m old
+  assert.equal(isSignalFresh(undefined, now), true);
+});
+

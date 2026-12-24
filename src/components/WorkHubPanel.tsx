@@ -43,8 +43,37 @@ import {
   type WorkspaceTask,
 } from '../lib/enterpriseLogic';
 import { getPlanConfig, type PlanTier } from '../lib/saasPlans';
+import {
+  classifyNeedsMeItems,
+  type BusinessPromise,
+  type DecisionReceipt,
+  type NeedsMeItem,
+  type ProofSubmission,
+} from '../lib/businessWorkflows';
+import { DecisionsListView, NeedsMeView, PromisesListView } from './NeedsMePanel';
+import {
+  classifyPhase2NeedsMeItems,
+  computeRippleAlerts,
+  DEFAULT_ROLE_EXPENSE_LIMITS,
+  type ExpenseRequest,
+  type RoleExpenseLimits,
+} from '../lib/phase2Workflows';
+import type { WorkspaceRole } from '../lib/enterpriseLogic';
+import { ExpensesListView } from './ExpenseSheets';
+import { RippleAlertsView } from './RippleAlertsSheet';
 
-export type WorkHubSubTab = 'tasks' | 'approvals' | 'docs' | 'meetings' | 'reminders' | 'calls';
+export type WorkHubSubTab =
+  | 'tasks'
+  | 'approvals'
+  | 'docs'
+  | 'meetings'
+  | 'reminders'
+  | 'calls'
+  | 'needs_me'
+  | 'promises'
+  | 'decisions'
+  | 'expenses'
+  | 'ripple';
 
 interface WorkHubPanelProps {
   activeSubTab: WorkHubSubTab;
@@ -70,8 +99,29 @@ interface WorkHubPanelProps {
     dueDate: string;
     priority: TaskPriority;
     channelId?: string;
+    proofRequired?: boolean;
+    blockedByIds?: string[];
   }) => void;
   onUpdateTaskStatus: (taskId: string, status: TaskStatus) => void;
+  // Strictly additive Phase 1 business workflow props (optional)
+  promises?: BusinessPromise[];
+  decisions?: DecisionReceipt[];
+  proofSubmissionsByTaskId?: Record<string, ProofSubmission[]>;
+  onOpenProofSheet?: (task: WorkspaceTask) => void;
+  onConfirmPromise?: (promiseId: string) => void;
+  onOpenReschedulePromise?: (promise: BusinessPromise) => void;
+  onFulfillPromise?: (promiseId: string) => void;
+  onOpenCreateDecision?: () => void;
+  onViewDecision?: (decision: DecisionReceipt) => void;
+  onOpenNeedsMeItem?: (item: NeedsMeItem) => void;
+  // Strictly additive Phase 2 props (optional)
+  currentRole?: WorkspaceRole;
+  expenses?: ExpenseRequest[];
+  roleExpenseLimits?: RoleExpenseLimits;
+  onOpenCreateExpense?: () => void;
+  onOpenExpense?: (expense: ExpenseRequest) => void;
+  onOpenPhase2Settings?: () => void;
+  onSendRippleUpdate?: (channelId: string, body: string, blockerTaskId: string) => void;
   onCreateApproval: (input: {
     subject: string;
     details: string;
@@ -166,6 +216,23 @@ export function WorkHubPanel({
   onJumpToChannel,
   onOpenTeams,
   onBack,
+  promises = [],
+  decisions = [],
+  proofSubmissionsByTaskId = {},
+  onOpenProofSheet,
+  onConfirmPromise,
+  onOpenReschedulePromise,
+  onFulfillPromise,
+  onOpenCreateDecision,
+  onViewDecision,
+  onOpenNeedsMeItem,
+  currentRole = 'member',
+  expenses = [],
+  roleExpenseLimits = DEFAULT_ROLE_EXPENSE_LIMITS,
+  onOpenCreateExpense,
+  onOpenExpense,
+  onOpenPhase2Settings,
+  onSendRippleUpdate,
 }: WorkHubPanelProps) {
   // Combine self + workspace members + saved ChatMe contacts for people pickers
   const peopleOptions = useMemo(() => {
@@ -199,6 +266,8 @@ export function WorkHubPanel({
   const [taskDue, setTaskDue] = useState(new Date(Date.now() + 86400_000).toISOString().slice(0, 10));
   const [taskPriority, setTaskPriority] = useState<TaskPriority>('medium');
   const [taskChannelId, setTaskChannelId] = useState(channels[0]?.id || '');
+  const [taskProofRequired, setTaskProofRequired] = useState(false);
+  const [taskBlockedById, setTaskBlockedById] = useState('');
 
   // Approval form & comment state
   const [apprSubject, setApprSubject] = useState('');
@@ -277,9 +346,13 @@ export function WorkHubPanel({
       dueDate: taskDue,
       priority: taskPriority,
       channelId: taskChannelId || undefined,
+      proofRequired: taskProofRequired || undefined,
+      blockedByIds: taskBlockedById ? [taskBlockedById] : undefined,
     });
     setTaskTitle('');
     setTaskDesc('');
+    setTaskProofRequired(false);
+    setTaskBlockedById('');
     if (isCustom) {
       setCustomTaskAssigneeName('');
       setTaskAssignee(currentUid);
@@ -387,6 +460,38 @@ export function WorkHubPanel({
     URL.revokeObjectURL(url);
   };
 
+  const rippleAlerts = useMemo(
+    () => computeRippleAlerts(tasks, promises),
+    [tasks, promises],
+  );
+
+  const phase2NeedsMe = useMemo(
+    () =>
+      classifyPhase2NeedsMeItems({
+        currentUid,
+        currentRole,
+        expenses,
+        rippleAlerts,
+        limits: roleExpenseLimits,
+      }),
+    [currentUid, currentRole, expenses, rippleAlerts, roleExpenseLimits],
+  );
+
+  const needsMeCounts = useMemo(() => {
+    const base = classifyNeedsMeItems({
+      currentUid,
+      promises,
+      tasks,
+      decisions,
+      approvals,
+    });
+    return {
+      decide: [...phase2NeedsMe.decide, ...base.decide],
+      doItems: [...phase2NeedsMe.doItems, ...base.doItems],
+      know: [...phase2NeedsMe.know, ...base.know],
+    };
+  }, [currentUid, promises, tasks, decisions, approvals, phase2NeedsMe]);
+
   const subTabs: Array<{ id: WorkHubSubTab; label: string; count?: number }> = [
     { id: 'tasks', label: 'Tasks', count: tasks.filter((t) => t.status !== 'done').length },
     { id: 'approvals', label: 'Approvals', count: approvals.filter((a) => a.status === 'pending').length },
@@ -400,6 +505,11 @@ export function WorkHubPanel({
         reminders.filter((r) => r.status === 'pending').length,
     },
     { id: 'calls', label: 'Calls & History', count: callHistory.length },
+    { id: 'needs_me', label: 'Needs Me', count: needsMeCounts.decide.length + needsMeCounts.doItems.length },
+    { id: 'promises', label: 'Promises', count: promises.filter((p) => p.status !== 'fulfilled' && p.status !== 'cancelled').length },
+    { id: 'decisions', label: 'Decisions', count: decisions.length },
+    { id: 'expenses', label: 'Expenses', count: expenses.filter((e) => e.status !== 'paid' && e.status !== 'rejected').length },
+    { id: 'ripple', label: 'Ripple', count: rippleAlerts.length },
   ];
 
   return (
@@ -443,7 +553,7 @@ export function WorkHubPanel({
         <div
           role="tablist"
           aria-label="Work Hub sections"
-          className="flex items-center gap-1.5 overflow-x-auto pb-1"
+          className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible pb-1"
         >
           {subTabs.map((t) => {
             const active = activeSubTab === t.id;
@@ -478,6 +588,70 @@ export function WorkHubPanel({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 pb-20 md:pb-8">
+        {/* NEEDS ME (Additive) */}
+        {activeSubTab === 'needs_me' && (
+          <NeedsMeView
+            currentUid={currentUid}
+            promises={promises}
+            tasks={tasks}
+            decisions={decisions}
+            approvals={approvals}
+            channels={channels}
+            extraItems={phase2NeedsMe}
+            onOpenItem={(item) => onOpenNeedsMeItem?.(item)}
+          />
+        )}
+
+        {/* PROMISES (Additive) */}
+        {activeSubTab === 'promises' && (
+          <PromisesListView
+            currentUid={currentUid}
+            promises={promises}
+            channels={channels}
+            onConfirm={(id) => onConfirmPromise?.(id)}
+            onOpenReschedule={(p) => onOpenReschedulePromise?.(p)}
+            onFulfill={(id) => onFulfillPromise?.(id)}
+            onJumpToChannel={onJumpToChannel}
+          />
+        )}
+
+        {/* DECISIONS (Additive) */}
+        {activeSubTab === 'decisions' && (
+          <DecisionsListView
+            decisions={decisions}
+            channels={channels}
+            onCreateNew={() => onOpenCreateDecision?.()}
+            onViewDecision={(d) => onViewDecision?.(d)}
+          />
+        )}
+
+        {/* EXPENSES / MONEY IN CHAT (Additive Phase 2) */}
+        {activeSubTab === 'expenses' && (
+          <div className="max-w-3xl">
+            <ExpensesListView
+              expenses={expenses}
+              currentRole={currentRole}
+              roleLimits={roleExpenseLimits}
+              onCreateExpense={() => onOpenCreateExpense?.()}
+              onOpenExpense={(exp) => onOpenExpense?.(exp)}
+              onOpenSettings={onOpenPhase2Settings}
+            />
+          </div>
+        )}
+
+        {/* RIPPLE ALERTS (Additive Phase 2) */}
+        {activeSubTab === 'ripple' && (
+          <div className="max-w-3xl">
+            <RippleAlertsView
+              alerts={rippleAlerts}
+              channels={channels}
+              onSendUpdate={(chId, body, blockerId) =>
+                onSendRippleUpdate?.(chId, body, blockerId)
+              }
+            />
+          </div>
+        )}
+
         {/* TASKS */}
         {activeSubTab === 'tasks' && (
           <div className="max-w-3xl space-y-5">
@@ -561,6 +735,32 @@ export function WorkHubPanel({
                     </option>
                   ))}
                 </select>
+                {tasks.filter((t) => t.status !== 'done').length > 0 && (
+                  <select
+                    aria-label="Blocked by task"
+                    value={taskBlockedById}
+                    onChange={(e) => setTaskBlockedById(e.target.value)}
+                    className="h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 max-w-[200px]"
+                  >
+                    <option value="">Blocked by: None</option>
+                    {tasks
+                      .filter((t) => t.status !== 'done')
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          Blocked by: {t.title}
+                        </option>
+                      ))}
+                  </select>
+                )}
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer mr-auto">
+                  <input
+                    type="checkbox"
+                    checked={taskProofRequired}
+                    onChange={(e) => setTaskProofRequired(e.target.checked)}
+                    className="w-4 h-4 accent-[#0E4DA4]"
+                  />
+                  Require proof to close
+                </label>
                 <button
                   type="submit"
                   className="h-10 px-4 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] inline-flex items-center gap-1.5 cursor-pointer"
@@ -591,10 +791,42 @@ export function WorkHubPanel({
                         {task.assigneeName} · Due {task.dueDate} · Priority:{' '}
                         <span className="capitalize font-semibold text-slate-700">{task.priority}</span>
                         {task.channelId && ` · ${channelNameById.get(task.channelId) || '#channel'}`}
+                        {task.proofRequired && (
+                          <span className="text-[#0E4DA4] font-semibold">
+                            {' · '}Proof: {task.proofStatus || 'none'}
+                            {(proofSubmissionsByTaskId[task.id]?.length || 0) > 0
+                              ? ` (${proofSubmissionsByTaskId[task.id].length})`
+                              : ''}
+                          </span>
+                        )}
+                        {(() => {
+                          const ripple = rippleAlerts.find((r) => r.blockerTaskId === task.id);
+                          if (!ripple) return null;
+                          return (
+                            <span className="text-amber-700 font-semibold">
+                              {' · '}Blocks {ripple.affectedTasks.length}
+                            </span>
+                          );
+                        })()}
+                        {task.blockedByIds && task.blockedByIds.length > 0 && (
+                          <span className="text-slate-500">
+                            {' · '}Depends on{' '}
+                            {tasks.find((x) => x.id === task.blockedByIds![0])?.title || 'task'}
+                          </span>
+                        )}
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                      {task.proofRequired && onOpenProofSheet && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenProofSheet(task)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold cursor-pointer"
+                        >
+                          {task.proofStatus === 'submitted' ? 'Review Proof' : 'Proof'}
+                        </button>
+                      )}
                       {(['todo', 'in_progress', 'done'] as const).map((st) => (
                         <button
                           key={st}
