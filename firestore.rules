@@ -634,6 +634,148 @@ service cloud.firestore {
         && (!('revokedAt' in data) || data.revokedAt is timestamp);
     }
 
+    function isValidSilentFirstRound(data, workspaceId, roundId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'title', 'prompt', 'status', 'requiredUids', 'submissions', 'createdByUid', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'title', 'prompt', 'status', 'requiredUids', 'submissions', 'createdByUid', 'createdByName', 'createdAt', 'revealedAt'])
+        && data.id == roundId
+        && data.workspaceId == workspaceId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 1000
+        && data.status in ['collecting', 'revealed']
+        && data.requiredUids is list && data.requiredUids.size() <= 100
+        && data.submissions is list && data.submissions.size() <= 100
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && (!('revealedAt' in data) || data.revealedAt is timestamp);
+    }
+
+    function isValidRoutineTemplate(data, workspaceId, routineId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'title', 'category', 'cadence', 'steps'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'title', 'category', 'cadence', 'steps', 'lastRunAt', 'activeRun'])
+        && data.id == routineId
+        && data.workspaceId == workspaceId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.category in ['open_shop', 'close_site', 'month_end', 'custom']
+        && data.cadence in ['daily', 'weekly', 'monthly']
+        && data.steps is list && data.steps.size() <= 60
+        && (!('lastRunAt' in data) || data.lastRunAt is timestamp)
+        && (!('activeRun' in data) || (data.activeRun is list && data.activeRun.size() <= 60));
+    }
+
+    function isValidDeskRequest(data, workspaceId, requestId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'kind', 'title', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'kind', 'title', 'details', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'decisionNote', 'createdAt', 'updatedAt'])
+        && data.id == requestId
+        && data.workspaceId == workspaceId
+        && data.kind in ['leave', 'supplies', 'repairs']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('details' in data) || (data.details is string && data.details.size() <= 1000))
+        && isValidId(data.requesterUid)
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 80
+        && isValidId(data.approverUid)
+        && data.approverName is string && data.approverName.size() >= 1 && data.approverName.size() <= 80
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('decisionNote' in data) || (data.decisionNote is string && data.decisionNote.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShipLink(data, workspaceId, taskId) {
+      return data.keys().hasAll(['taskId', 'workspaceId', 'environment', 'stage', 'updatedAt'])
+        && data.keys().hasOnly(['taskId', 'workspaceId', 'branchName', 'prUrl', 'prNumber', 'environment', 'stage', 'decisionId', 'sourceMessageId', 'updatedAt'])
+        && data.taskId == taskId
+        && data.workspaceId == workspaceId
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 160))
+        && (!('prUrl' in data) || (data.prUrl is string && data.prUrl.size() <= 1024))
+        && (!('prNumber' in data) || (data.prNumber is string && data.prNumber.size() <= 32))
+        && data.environment in ['dev', 'staging', 'production']
+        && data.stage in ['backlog', 'branch', 'pr_open', 'in_review', 'deployed']
+        && (!('decisionId' in data) || (data.decisionId is string && data.decisionId.size() <= 128))
+        && (!('sourceMessageId' in data) || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScopeChangeRequest(data, workspaceId, changeId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'clientName', 'agreedScope', 'requestText', 'isOutOfScope', 'reason', 'extraDays', 'extraCostMinor', 'currency', 'status', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'clientName', 'agreedScope', 'requestText', 'isOutOfScope', 'reason', 'extraDays', 'extraCostMinor', 'currency', 'status', 'createdByUid', 'createdAt'])
+        && data.id == changeId
+        && data.workspaceId == workspaceId
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.agreedScope is string && data.agreedScope.size() >= 1 && data.agreedScope.size() <= 3000
+        && data.requestText is string && data.requestText.size() >= 1 && data.requestText.size() <= 3000
+        && data.isOutOfScope is bool
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.extraDays is int && data.extraDays >= 0 && data.extraDays <= 365
+        && data.extraCostMinor is int && data.extraCostMinor >= 0
+        && data.currency in ['NGN', 'USD']
+        && data.status in ['pending_approval', 'approved', 'declined']
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMilestoneInvoice(data, workspaceId, invoiceId) {
+      return data.keys().hasAll(['id', 'invoiceNumber', 'workspaceId', 'clientName', 'milestoneTitle', 'amountMinor', 'currency', 'proofRefs', 'status', 'issuedAt'])
+        && data.keys().hasOnly(['id', 'invoiceNumber', 'workspaceId', 'clientName', 'milestoneTitle', 'taskId', 'amountMinor', 'currency', 'proofRefs', 'status', 'issuedAt'])
+        && data.id == invoiceId
+        && data.workspaceId == workspaceId
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 4 && data.invoiceNumber.size() <= 32
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.milestoneTitle is string && data.milestoneTitle.size() >= 1 && data.milestoneTitle.size() <= 200
+        && (!('taskId' in data) || (data.taskId is string && data.taskId.size() <= 128))
+        && data.amountMinor is int && data.amountMinor >= 0
+        && data.currency in ['NGN', 'USD']
+        && data.proofRefs is list && data.proofRefs.size() <= 50
+        && data.status in ['draft', 'sent', 'paid']
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidBugReportItem(data, workspaceId, bugId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'title', 'customerName', 'complaintExcerpt', 'severity', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'title', 'customerName', 'customerContact', 'complaintExcerpt', 'severity', 'status', 'linkedPrUrl', 'customerNotifiedAt', 'createdAt', 'updatedAt'])
+        && data.id == bugId
+        && data.workspaceId == workspaceId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && (!('customerContact' in data) || (data.customerContact is string && data.customerContact.size() <= 160))
+        && data.complaintExcerpt is string && data.complaintExcerpt.size() >= 1 && data.complaintExcerpt.size() <= 1000
+        && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.status in ['reported', 'triaged', 'fixing', 'live']
+        && (!('linkedPrUrl' in data) || (data.linkedPrUrl is string && data.linkedPrUrl.size() <= 1024))
+        && (!('customerNotifiedAt' in data) || data.customerNotifiedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReleaseRoom(data, workspaceId, releaseId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'version', 'title', 'status', 'checklist', 'signoffs', 'rollbackPlan', 'targetDate', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'version', 'title', 'status', 'checklist', 'signoffs', 'rollbackPlan', 'targetDate', 'createdAt'])
+        && data.id == releaseId
+        && data.workspaceId == workspaceId
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 40
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.status in ['preparing', 'ready', 'shipped']
+        && data.checklist is list && data.checklist.size() <= 60
+        && data.signoffs is list && data.signoffs.size() <= 30
+        && data.rollbackPlan is string && data.rollbackPlan.size() <= 2000
+        && data.targetDate is string && data.targetDate.size() >= 10 && data.targetDate.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIncidentRoom(data, workspaceId, incidentId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'title', 'severity', 'status', 'commanderName', 'events', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'title', 'severity', 'status', 'commanderName', 'events', 'followUpReport', 'createdAt'])
+        && data.id == incidentId
+        && data.workspaceId == workspaceId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.severity in ['sev1', 'sev2', 'sev3']
+        && data.status in ['investigating', 'identified', 'mitigated', 'resolved']
+        && data.commanderName is string && data.commanderName.size() >= 1 && data.commanderName.size() <= 100
+        && data.events is list && data.events.size() <= 200
+        && (!('followUpReport' in data) || (data.followUpReport is string && data.followUpReport.size() <= 4000))
+        && data.createdAt is timestamp;
+    }
+
     function isValidApprovalRequest(data, workspaceId, approvalId) {
       return data.keys().hasAll(['id', 'workspaceId', 'subject', 'requesterUid', 'approverUid', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'subject', 'details', 'fileName', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'auditTrail', 'createdAt', 'updatedAt'])
@@ -1696,6 +1838,218 @@ service cloud.firestore {
           && incoming().revoked == true
           && incoming().revokedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'revokedAt']);
+        allow delete: if false;
+      }
+
+      match /silentFirstRounds/{roundId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(roundId)
+          && isValidSilentFirstRound(incoming(), workspaceId, roundId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'collecting'
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(roundId)
+          && isValidSilentFirstRound(incoming(), workspaceId, roundId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['submissions'])
+            || (
+              (request.auth.uid == existing().createdByUid || isWorkspaceOwnerOrAdmin(workspaceId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revealedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /routineTemplates/{routineId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(routineId)
+          && isValidRoutineTemplate(incoming(), workspaceId, routineId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(routineId)
+          && isValidRoutineTemplate(incoming(), workspaceId, routineId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['activeRun', 'lastRunAt', 'steps']);
+        allow delete: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId);
+      }
+
+      match /deskRequests/{requestId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && isValidDeskRequest(incoming(), workspaceId, requestId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().requesterUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(requestId)
+          && isValidDeskRequest(incoming(), workspaceId, requestId)
+          && isWorkspaceActiveMember(workspaceId)
+          && existing().status == 'pending'
+          && (request.auth.uid == existing().approverUid || isWorkspaceOwnerOrAdmin(workspaceId))
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decisionNote', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /shipLinks/{taskId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create, update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(taskId)
+          && isValidShipLink(incoming(), workspaceId, taskId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /scopeChanges/{changeId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(changeId)
+          && isValidScopeChangeRequest(incoming(), workspaceId, changeId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'pending_approval'
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(changeId)
+          && isValidScopeChangeRequest(incoming(), workspaceId, changeId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        allow delete: if false;
+      }
+
+      match /invoices/{invoiceId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(invoiceId)
+          && isValidMilestoneInvoice(incoming(), workspaceId, invoiceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().status == 'draft'
+          && incoming().issuedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(invoiceId)
+          && isValidMilestoneInvoice(incoming(), workspaceId, invoiceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().invoiceNumber == existing().invoiceNumber
+          && incoming().issuedAt == existing().issuedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        allow delete: if false;
+      }
+
+      match /bugReports/{bugId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(bugId)
+          && isValidBugReportItem(incoming(), workspaceId, bugId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(bugId)
+          && isValidBugReportItem(incoming(), workspaceId, bugId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'linkedPrUrl', 'customerNotifiedAt', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /releaseRooms/{releaseId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(releaseId)
+          && isValidReleaseRoom(incoming(), workspaceId, releaseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(releaseId)
+          && isValidReleaseRoom(incoming(), workspaceId, releaseId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checklist', 'signoffs', 'rollbackPlan']);
+        allow delete: if false;
+      }
+
+      match /incidentRooms/{incidentId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(incidentId)
+          && isValidIncidentRoom(incoming(), workspaceId, incidentId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(incidentId)
+          && isValidIncidentRoom(incoming(), workspaceId, incidentId)
+          && isWorkspaceActiveMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'events', 'followUpReport']);
         allow delete: if false;
       }
 

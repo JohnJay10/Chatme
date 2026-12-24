@@ -37,6 +37,18 @@ import { CallOverlay, type CallMediaState } from './components/CallOverlay';
 import { ChannelThreadView } from './components/ChannelThreadView';
 import { ThreadDrawer } from './components/ThreadDrawer';
 import { WorkHubPanel, type WorkHubSubTab } from './components/WorkHubPanel';
+import { WhySheet } from './components/EngineeringHubView';
+import type {
+  BugReportItem,
+  DeskRequest,
+  IncidentRoom,
+  MilestoneInvoice,
+  ReleaseRoom,
+  RoutineTemplate,
+  ScopeChangeRequest,
+  ShipLink,
+  SilentFirstRound,
+} from './lib/phase4Workflows';
 import { AISummaryModal } from './components/AISummaryModal';
 import { FocusModeModal } from './components/FocusModeModal';
 import { AppLockOverlay } from './components/AppLockOverlay';
@@ -488,6 +500,18 @@ function ChatMeWorkspace() {
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>([]);
   const [previewClientPortal, setPreviewClientPortal] = useState<ClientPortal | null>(null);
   const [smsFallbackOpen, setSmsFallbackOpen] = useState(false);
+  // Strictly additive Phase 4 Operations & Engineering state
+  const [silentFirstRounds, setSilentFirstRounds] = useState<SilentFirstRound[]>([]);
+  const [routines, setRoutines] = useState<RoutineTemplate[]>([]);
+  const [deskRequests, setDeskRequests] = useState<DeskRequest[]>([]);
+  const [shipLinksByTaskId, setShipLinksByTaskId] = useState<Record<string, ShipLink>>({});
+  const [reviewedDocsAt, setReviewedDocsAt] = useState<Record<string, string>>({});
+  const [scopeChanges, setScopeChanges] = useState<ScopeChangeRequest[]>([]);
+  const [invoices, setInvoices] = useState<MilestoneInvoice[]>([]);
+  const [bugReports, setBugReports] = useState<BugReportItem[]>([]);
+  const [releaseRooms, setReleaseRooms] = useState<ReleaseRoom[]>([]);
+  const [incidentRooms, setIncidentRooms] = useState<IncidentRoom[]>([]);
+  const [whyTask, setWhyTask] = useState<WorkspaceTask | null>(null);
   const [subscription, setSubscription] = useState<WorkspaceSubscription>(DEFAULT_SUBSCRIPTION);
   const [pendingInvite, setPendingInvite] = useState<{
     token: string;
@@ -1171,6 +1195,136 @@ function ChatMeWorkspace() {
       // ignore quota errors
     }
   }, [phase3StorageKey, handovers, clientPortals, offlineQueue]);
+
+  // Hydrate & persist Phase 4 Operations & Engineering workflows locally (additive)
+  const phase4StorageKey = userProfile
+    ? `chatme_phase4_v1_${isDemoMode ? 'demo' : 'real'}_${userProfile.uid}`
+    : null;
+
+  useEffect(() => {
+    const starterRoutines: RoutineTemplate[] = [
+      {
+        id: 'rt_open_shop',
+        workspaceId: enterprise.workspace?.id || 'personal',
+        title: 'Open Shop Checklist',
+        category: 'open_shop',
+        cadence: 'daily',
+        steps: [
+          { id: 'os_1', label: 'Unlock front entrance & confirm security lights', proofRequired: false },
+          { id: 'os_2', label: 'Verify POS terminal connectivity & float cash count', proofRequired: true },
+          { id: 'os_3', label: 'Check stock shelf readiness', proofRequired: false },
+        ],
+      },
+      {
+        id: 'rt_close_site',
+        workspaceId: enterprise.workspace?.id || 'personal',
+        title: 'Close Site Checklist',
+        category: 'close_site',
+        cadence: 'daily',
+        steps: [
+          { id: 'cs_1', label: 'Reconcile daily cash & transfer receipts', proofRequired: true },
+          { id: 'cs_2', label: 'Power down non-essential equipment', proofRequired: false },
+          { id: 'cs_3', label: 'Upload perimeter lock photo before leaving', proofRequired: true },
+        ],
+      },
+      {
+        id: 'rt_month_end',
+        workspaceId: enterprise.workspace?.id || 'personal',
+        title: 'Month-End Close',
+        category: 'month_end',
+        cadence: 'monthly',
+        steps: [
+          { id: 'me_1', label: 'Review approved expenses & attach missing receipts', proofRequired: true },
+          { id: 'me_2', label: 'Send pending client milestone invoices', proofRequired: false },
+          { id: 'me_3', label: 'Export monthly audit summary', proofRequired: true },
+        ],
+      },
+    ];
+
+    if (!phase4StorageKey) {
+      setSilentFirstRounds([]);
+      setRoutines([]);
+      setDeskRequests([]);
+      setShipLinksByTaskId({});
+      setReviewedDocsAt({});
+      setScopeChanges([]);
+      setInvoices([]);
+      setBugReports([]);
+      setReleaseRooms([]);
+      setIncidentRooms([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(phase4StorageKey);
+      if (!raw) {
+        setRoutines(starterRoutines);
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        silentFirstRounds?: SilentFirstRound[];
+        routines?: RoutineTemplate[];
+        deskRequests?: DeskRequest[];
+        shipLinksByTaskId?: Record<string, ShipLink>;
+        reviewedDocsAt?: Record<string, string>;
+        scopeChanges?: ScopeChangeRequest[];
+        invoices?: MilestoneInvoice[];
+        bugReports?: BugReportItem[];
+        releaseRooms?: ReleaseRoom[];
+        incidentRooms?: IncidentRoom[];
+      };
+      if (Array.isArray(parsed.silentFirstRounds)) setSilentFirstRounds(parsed.silentFirstRounds);
+      if (Array.isArray(parsed.routines) && parsed.routines.length > 0) {
+        setRoutines(parsed.routines);
+      } else {
+        setRoutines(starterRoutines);
+      }
+      if (Array.isArray(parsed.deskRequests)) setDeskRequests(parsed.deskRequests);
+      if (parsed.shipLinksByTaskId) setShipLinksByTaskId(parsed.shipLinksByTaskId);
+      if (parsed.reviewedDocsAt) setReviewedDocsAt(parsed.reviewedDocsAt);
+      if (Array.isArray(parsed.scopeChanges)) setScopeChanges(parsed.scopeChanges);
+      if (Array.isArray(parsed.invoices)) setInvoices(parsed.invoices);
+      if (Array.isArray(parsed.bugReports)) setBugReports(parsed.bugReports);
+      if (Array.isArray(parsed.releaseRooms)) setReleaseRooms(parsed.releaseRooms);
+      if (Array.isArray(parsed.incidentRooms)) setIncidentRooms(parsed.incidentRooms);
+    } catch {
+      setRoutines(starterRoutines);
+    }
+  }, [phase4StorageKey]);
+
+  useEffect(() => {
+    if (!phase4StorageKey) return;
+    try {
+      localStorage.setItem(
+        phase4StorageKey,
+        JSON.stringify({
+          silentFirstRounds,
+          routines,
+          deskRequests,
+          shipLinksByTaskId,
+          reviewedDocsAt,
+          scopeChanges,
+          invoices,
+          bugReports,
+          releaseRooms,
+          incidentRooms,
+        }),
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    phase4StorageKey,
+    silentFirstRounds,
+    routines,
+    deskRequests,
+    shipLinksByTaskId,
+    reviewedDocsAt,
+    scopeChanges,
+    invoices,
+    bugReports,
+    releaseRooms,
+    incidentRooms,
+  ]);
 
   // Real-time Firestore listener for ALL workspaces user owns OR is a member of
   useEffect(() => {
@@ -8663,6 +8817,319 @@ function ChatMeWorkspace() {
             appendAuditLog('client_window.revoked', portalId, 'Revoked external client access link');
           }}
           onPreviewClientPortal={(portal) => setPreviewClientPortal(portal)}
+          channelMessages={enterprise.channelMessages}
+          silentFirstRounds={silentFirstRounds}
+          routines={routines}
+          deskRequests={deskRequests}
+          shipLinksByTaskId={shipLinksByTaskId}
+          reviewedDocsAt={reviewedDocsAt}
+          scopeChanges={scopeChanges}
+          invoices={invoices}
+          bugReports={bugReports}
+          releaseRooms={releaseRooms}
+          incidentRooms={incidentRooms}
+          onOpenWhyTask={(task) => setWhyTask(task)}
+          onCreateSilentRound={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const round: SilentFirstRound = {
+              id: makeClientId('sf'),
+              workspaceId: wsId,
+              title: input.title,
+              prompt: input.prompt,
+              status: 'collecting',
+              requiredUids: input.requiredUids,
+              submissions: [],
+              createdByUid: userProfile.uid,
+              createdByName: userProfile.displayName,
+              createdAt: new Date().toISOString(),
+            };
+            setSilentFirstRounds((prev) => [round, ...prev]);
+          }}
+          onSubmitSilentView={(roundId, position, viewText) => {
+            const nowIso = new Date().toISOString();
+            setSilentFirstRounds((prev) =>
+              prev.map((r) => {
+                if (r.id !== roundId) return r;
+                const filtered = r.submissions.filter((s) => s.uid !== userProfile.uid);
+                const nextSubs = [
+                  ...filtered,
+                  {
+                    uid: userProfile.uid,
+                    displayName: userProfile.displayName,
+                    position,
+                    viewText,
+                    submittedAt: nowIso,
+                  },
+                ];
+                return { ...r, submissions: nextSubs };
+              }),
+            );
+          }}
+          onRevealSilentRound={(roundId) => {
+            const nowIso = new Date().toISOString();
+            setSilentFirstRounds((prev) =>
+              prev.map((r) =>
+                r.id === roundId ? { ...r, status: 'revealed', revealedAt: nowIso } : r,
+              ),
+            );
+          }}
+          onPostReportToChannel={(channelId, body) => {
+            postChannelMessage(channelId, body);
+          }}
+          onCreateRoutine={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const nextRoutine: RoutineTemplate = {
+              id: makeClientId('rt'),
+              workspaceId: wsId,
+              title: input.title,
+              category: 'custom',
+              cadence: input.cadence,
+              steps: input.steps.map((s, idx) => ({
+                id: `${Date.now()}_${idx}`,
+                label: s.label,
+                proofRequired: s.proofRequired,
+              })),
+            };
+            setRoutines((prev) => [nextRoutine, ...prev]);
+          }}
+          onStartRoutineRun={(routineId) => {
+            const nowIso = new Date().toISOString();
+            setRoutines((prev) =>
+              prev.map((r) =>
+                r.id === routineId
+                  ? {
+                      ...r,
+                      lastRunAt: nowIso,
+                      activeRun: r.steps.map((s) => ({
+                        id: s.id,
+                        label: s.label,
+                        proofRequired: s.proofRequired,
+                        done: false,
+                        proofRef: '',
+                      })),
+                    }
+                  : r,
+              ),
+            );
+          }}
+          onUpdateRoutineStep={(routineId, stepId, nextDone, proofRef) => {
+            const nowIso = new Date().toISOString();
+            setRoutines((prev) =>
+              prev.map((r) => {
+                if (r.id !== routineId || !r.activeRun) return r;
+                return {
+                  ...r,
+                  activeRun: r.activeRun.map((s) =>
+                    s.id === stepId
+                      ? {
+                          ...s,
+                          done: nextDone,
+                          proofRef: proofRef ?? s.proofRef,
+                          completedAt: nextDone ? nowIso : undefined,
+                          completedBy: nextDone ? userProfile.displayName : undefined,
+                        }
+                      : s,
+                  ),
+                };
+              }),
+            );
+          }}
+          onCreateDeskRequest={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const nowIso = new Date().toISOString();
+            const reqItem: DeskRequest = {
+              id: makeClientId('desk'),
+              workspaceId: wsId,
+              kind: input.kind,
+              title: input.title,
+              details: input.details,
+              requesterUid: userProfile.uid,
+              requesterName: userProfile.displayName,
+              approverUid: input.approverUid,
+              approverName: input.approverName,
+              status: 'pending',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            setDeskRequests((prev) => [reqItem, ...prev]);
+          }}
+          onDecideDeskRequest={(requestId, status, note) => {
+            const nowIso = new Date().toISOString();
+            setDeskRequests((prev) =>
+              prev.map((r) =>
+                r.id === requestId
+                  ? { ...r, status, decisionNote: note || undefined, updatedAt: nowIso }
+                  : r,
+              ),
+            );
+          }}
+          onSaveShipLink={(link) => {
+            setShipLinksByTaskId((prev) => ({ ...prev, [link.taskId]: link }));
+          }}
+          onMarkDocReviewed={(docId) => {
+            setReviewedDocsAt((prev) => ({ ...prev, [docId]: new Date().toISOString() }));
+          }}
+          onCreateScopeChange={(req) => {
+            setScopeChanges((prev) => [req, ...prev]);
+          }}
+          onDecideScopeChange={(id, status) => {
+            setScopeChanges((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
+          }}
+          onCreateInvoice={(inv) => {
+            setInvoices((prev) => [inv, ...prev]);
+          }}
+          onUpdateInvoiceStatus={(id, status) => {
+            setInvoices((prev) => prev.map((i) => (i.id === id ? { ...i, status } : i)));
+          }}
+          onCreateBugReport={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const nowIso = new Date().toISOString();
+            const bug: BugReportItem = {
+              id: makeClientId('bug'),
+              workspaceId: wsId,
+              title: input.title,
+              customerName: input.customerName,
+              customerContact: input.customerContact,
+              complaintExcerpt: input.complaintExcerpt,
+              severity: input.severity,
+              status: 'reported',
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            setBugReports((prev) => [bug, ...prev]);
+          }}
+          onUpdateBugStatus={(id, status, linkedPrUrl) => {
+            const nowIso = new Date().toISOString();
+            setBugReports((prev) =>
+              prev.map((b) =>
+                b.id === id
+                  ? { ...b, status, linkedPrUrl: linkedPrUrl ?? b.linkedPrUrl, updatedAt: nowIso }
+                  : b,
+              ),
+            );
+          }}
+          onNotifyBugCustomer={(id) => {
+            const nowIso = new Date().toISOString();
+            setBugReports((prev) =>
+              prev.map((b) =>
+                b.id === id ? { ...b, customerNotifiedAt: nowIso, updatedAt: nowIso } : b,
+              ),
+            );
+          }}
+          onCreateReleaseRoom={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const nowIso = new Date().toISOString();
+            const room: ReleaseRoom = {
+              id: makeClientId('rel'),
+              workspaceId: wsId,
+              version: input.version,
+              title: input.title,
+              status: 'preparing',
+              targetDate: input.targetDate,
+              rollbackPlan: input.rollbackPlan,
+              checklist: [
+                { id: 'c1', label: 'Unit & build checks green', done: false },
+                { id: 'c2', label: 'Database rules & migrations reviewed', done: false },
+                { id: 'c3', label: 'Staging smoke check verified', done: false },
+              ],
+              signoffs: [],
+              createdAt: nowIso,
+            };
+            setReleaseRooms((prev) => [room, ...prev]);
+          }}
+          onToggleReleaseChecklist={(releaseId, itemId) => {
+            setReleaseRooms((prev) =>
+              prev.map((r) =>
+                r.id === releaseId
+                  ? {
+                      ...r,
+                      checklist: r.checklist.map((c) =>
+                        c.id === itemId ? { ...c, done: !c.done } : c,
+                      ),
+                    }
+                  : r,
+              ),
+            );
+          }}
+          onSignOffRelease={(releaseId, roleLabel) => {
+            const nowIso = new Date().toISOString();
+            setReleaseRooms((prev) =>
+              prev.map((r) =>
+                r.id === releaseId
+                  ? {
+                      ...r,
+                      signoffs: [
+                        ...r.signoffs.filter((s) => s.signedByName !== userProfile.displayName),
+                        { roleLabel, signedByName: userProfile.displayName, signedAt: nowIso },
+                      ],
+                    }
+                  : r,
+              ),
+            );
+          }}
+          onUpdateReleaseStatus={(releaseId, status) => {
+            setReleaseRooms((prev) =>
+              prev.map((r) => (r.id === releaseId ? { ...r, status } : r)),
+            );
+          }}
+          onUpdateReleaseRollback={(releaseId, rollbackPlan) => {
+            setReleaseRooms((prev) =>
+              prev.map((r) => (r.id === releaseId ? { ...r, rollbackPlan } : r)),
+            );
+          }}
+          onCreateIncidentRoom={(input) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const nowIso = new Date().toISOString();
+            const room: IncidentRoom = {
+              id: makeClientId('inc'),
+              workspaceId: wsId,
+              title: input.title,
+              severity: input.severity,
+              status: 'investigating',
+              commanderName: userProfile.displayName,
+              events: [
+                {
+                  id: `ev_${Date.now()}`,
+                  timestamp: nowIso,
+                  text: 'Incident room opened.',
+                  authorName: userProfile.displayName,
+                },
+              ],
+              createdAt: nowIso,
+            };
+            setIncidentRooms((prev) => [room, ...prev]);
+          }}
+          onAddIncidentEvent={(incidentId, text) => {
+            const nowIso = new Date().toISOString();
+            setIncidentRooms((prev) =>
+              prev.map((i) =>
+                i.id === incidentId
+                  ? {
+                      ...i,
+                      events: [
+                        ...i.events,
+                        {
+                          id: `ev_${Date.now()}`,
+                          timestamp: nowIso,
+                          text,
+                          authorName: userProfile.displayName,
+                        },
+                      ],
+                    }
+                  : i,
+              ),
+            );
+          }}
+          onUpdateIncidentStatus={(incidentId, status) => {
+            setIncidentRooms((prev) =>
+              prev.map((i) => (i.id === incidentId ? { ...i, status } : i)),
+            );
+          }}
+          onSaveIncidentReport={(incidentId, report) => {
+            setIncidentRooms((prev) =>
+              prev.map((i) => (i.id === incidentId ? { ...i, followUpReport: report } : i)),
+            );
+          }}
           onCreateApproval={(input) => {
             const nowIso = new Date().toISOString();
             const apprId = makeClientId('appr');
@@ -11250,6 +11717,20 @@ function ChatMeWorkspace() {
         <ClientPortalPublicView
           previewSnapshot={previewClientPortal.snapshot}
           onClosePreview={() => setPreviewClientPortal(null)}
+        />
+      )}
+
+      {whyTask && (
+        <WhySheet
+          task={whyTask}
+          shipLink={shipLinksByTaskId[whyTask.id]}
+          decisions={decisionReceipts}
+          channelMessages={enterprise.channelMessages}
+          onClose={() => setWhyTask(null)}
+          onJumpToChannel={(chId) => {
+            setActiveTab('workspaces');
+            handleSelectChannel(chId);
+          }}
         />
       )}
     </div>

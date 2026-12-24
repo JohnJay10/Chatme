@@ -674,6 +674,175 @@
         "revokedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "clientName", "projectTitle", "tokenHash", "revoked", "approvedTaskIds", "approvedDocIds", "approvedExpenseIds", "createdByUid", "createdByName", "createdAt"]
+    },
+    "SilentFirstRound": {
+      "title": "SilentFirstRound",
+      "description": "Blind-first team decision round keeping submissions hidden until all required members submit or facilitator reveals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["collecting", "revealed"] },
+        "requiredUids": { "type": "array" },
+        "submissions": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "revealedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "title", "prompt", "status", "requiredUids", "submissions", "createdByUid", "createdByName", "createdAt"]
+    },
+    "RoutineTemplate": {
+      "title": "RoutineTemplate",
+      "description": "Repeating operational checklist template and active run with optional proof-required steps.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["open_shop", "close_site", "month_end", "custom"] },
+        "cadence": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
+        "steps": { "type": "array" },
+        "lastRunAt": { "type": "string", "format": "date-time" },
+        "activeRun": { "type": "array" }
+      },
+      "required": ["id", "workspaceId", "title", "category", "cadence", "steps"]
+    },
+    "DeskRequest": {
+      "title": "DeskRequest",
+      "description": "Staff leave, supplies, or repairs request routed to an approver with tracked decision status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["leave", "supplies", "repairs"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "approverUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approverName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "decisionNote": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "kind", "title", "requesterUid", "requesterName", "approverUid", "approverName", "status", "createdAt", "updatedAt"]
+    },
+    "ShipLink": {
+      "title": "ShipLink",
+      "description": "Engineering delivery timeline linking a task to branch, PR, environment, stage, and originating decision.",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchName": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "prUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "prNumber": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "environment": { "type": "string", "enum": ["dev", "staging", "production"] },
+        "stage": { "type": "string", "enum": ["backlog", "branch", "pr_open", "in_review", "deployed"] },
+        "decisionId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "sourceMessageId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "workspaceId", "environment", "stage", "updatedAt"]
+    },
+    "ScopeChangeRequest": {
+      "title": "ScopeChangeRequest",
+      "description": "Client scope change assessment with extra time/cost estimate requiring approval before starting work.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "agreedScope": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "requestText": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "isOutOfScope": { "type": "boolean" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "extraDays": { "type": "number" },
+        "extraCostMinor": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN", "USD"] },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "declined"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "clientName", "agreedScope", "requestText", "isOutOfScope", "reason", "extraDays", "extraCostMinor", "currency", "status", "createdByUid", "createdAt"]
+    },
+    "MilestoneInvoice": {
+      "title": "MilestoneInvoice",
+      "description": "Invoice created from an accepted milestone task with attached proof references.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "milestoneTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "taskId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "amountMinor": { "type": "number" },
+        "currency": { "type": "string", "enum": ["NGN", "USD"] },
+        "proofRefs": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "sent", "paid"] },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceNumber", "workspaceId", "clientName", "milestoneTitle", "amountMinor", "currency", "proofRefs", "status", "issuedAt"]
+    },
+    "BugReportItem": {
+      "title": "BugReportItem",
+      "description": "Customer complaint tracked as a bug through to live fix and customer notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerContact": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "complaintExcerpt": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "status": { "type": "string", "enum": ["reported", "triaged", "fixing", "live"] },
+        "linkedPrUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "customerNotifiedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "title", "customerName", "complaintExcerpt", "severity", "status", "createdAt", "updatedAt"]
+    },
+    "ReleaseRoom": {
+      "title": "ReleaseRoom",
+      "description": "Release checklist, sign-offs, and rollback plan per version.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["preparing", "ready", "shipped"] },
+        "checklist": { "type": "array" },
+        "signoffs": { "type": "array" },
+        "rollbackPlan": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "targetDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "version", "title", "status", "checklist", "signoffs", "rollbackPlan", "targetDate", "createdAt"]
+    },
+    "IncidentRoom": {
+      "title": "IncidentRoom",
+      "description": "Active or resolved incident room recording timeline events and post-incident follow-up report.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "severity": { "type": "string", "enum": ["sev1", "sev2", "sev3"] },
+        "status": { "type": "string", "enum": ["investigating", "identified", "mitigated", "resolved"] },
+        "commanderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "events": { "type": "array" },
+        "followUpReport": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "title", "severity", "status", "commanderName", "events", "createdAt"]
     }
   },
   "firestore": {
@@ -796,6 +965,42 @@
     "/workspaces/{workspaceId}/clientPortals/{portalId}": {
       "schema": { "$ref": "#/entities/ClientPortal" },
       "description": "Admin-managed isolated client window metadata storing SHA-256 token hashes and allow-listed item IDs."
+    },
+    "/workspaces/{workspaceId}/silentFirstRounds/{roundId}": {
+      "schema": { "$ref": "#/entities/SilentFirstRound" },
+      "description": "Blind-first team decision rounds hidden until full submission or facilitator reveal."
+    },
+    "/workspaces/{workspaceId}/routineTemplates/{routineId}": {
+      "schema": { "$ref": "#/entities/RoutineTemplate" },
+      "description": "Repeating checklists with proof-required step enforcement."
+    },
+    "/workspaces/{workspaceId}/deskRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/DeskRequest" },
+      "description": "Staff leave, supplies, and repairs requests with approver routing."
+    },
+    "/workspaces/{workspaceId}/shipLinks/{taskId}": {
+      "schema": { "$ref": "#/entities/ShipLink" },
+      "description": "Engineering delivery links connecting tasks to branches, PRs, and deployments."
+    },
+    "/workspaces/{workspaceId}/scopeChanges/{changeId}": {
+      "schema": { "$ref": "#/entities/ScopeChangeRequest" },
+      "description": "Out-of-scope client change estimates requiring human approval."
+    },
+    "/workspaces/{workspaceId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/MilestoneInvoice" },
+      "description": "Milestone invoices with attached proof references."
+    },
+    "/workspaces/{workspaceId}/bugReports/{bugId}": {
+      "schema": { "$ref": "#/entities/BugReportItem" },
+      "description": "Tracked customer complaints and fix-live notifications."
+    },
+    "/workspaces/{workspaceId}/releaseRooms/{releaseId}": {
+      "schema": { "$ref": "#/entities/ReleaseRoom" },
+      "description": "Per-release checklists, sign-offs, and rollback plans."
+    },
+    "/workspaces/{workspaceId}/incidentRooms/{incidentId}": {
+      "schema": { "$ref": "#/entities/IncidentRoom" },
+      "description": "Incident timelines and post-incident follow-up drafts."
     },
     "/workspaces/{workspaceId}/approvals/{approvalId}": {
       "schema": { "$ref": "#/entities/ApprovalRequest" },

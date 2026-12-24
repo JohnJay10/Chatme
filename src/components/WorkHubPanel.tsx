@@ -69,6 +69,23 @@ import type {
   HandoverItem,
   HandoverPlan,
 } from '../lib/phase3Workflows';
+import {
+  computeMemberLoad,
+  type BugReportItem,
+  type DeskRequest,
+  type DeskRequestKind,
+  type IncidentRoom,
+  type MilestoneInvoice,
+  type ReleaseRoom,
+  type RoutineCadence,
+  type RoutineTemplate,
+  type ScopeChangeRequest,
+  type ShipLink,
+  type SilentFirstRound,
+} from '../lib/phase4Workflows';
+import { OperationsHubView } from './OperationsHubView';
+import { EngineeringHubView } from './EngineeringHubView';
+import type { ChannelMessage } from '../lib/enterpriseLogic';
 
 export type WorkHubSubTab =
   | 'tasks'
@@ -83,7 +100,9 @@ export type WorkHubSubTab =
   | 'expenses'
   | 'ripple'
   | 'handover'
-  | 'clients';
+  | 'clients'
+  | 'operations'
+  | 'engineering';
 
 interface WorkHubPanelProps {
   activeSubTab: WorkHubSubTab;
@@ -154,6 +173,84 @@ interface WorkHubPanelProps {
   }) => Promise<{ ok: boolean; error?: string }>;
   onRevokeClientPortal?: (portalId: string) => Promise<void>;
   onPreviewClientPortal?: (portal: ClientPortal) => void;
+  // Strictly additive Phase 4 props (optional)
+  channelMessages?: Record<string, ChannelMessage[]>;
+  silentFirstRounds?: SilentFirstRound[];
+  routines?: RoutineTemplate[];
+  deskRequests?: DeskRequest[];
+  shipLinksByTaskId?: Record<string, ShipLink>;
+  reviewedDocsAt?: Record<string, string>;
+  scopeChanges?: ScopeChangeRequest[];
+  invoices?: MilestoneInvoice[];
+  bugReports?: BugReportItem[];
+  releaseRooms?: ReleaseRoom[];
+  incidentRooms?: IncidentRoom[];
+  onOpenWhyTask?: (task: WorkspaceTask) => void;
+  onCreateSilentRound?: (input: { title: string; prompt: string; requiredUids: string[] }) => void;
+  onSubmitSilentView?: (
+    roundId: string,
+    position: 'support' | 'concern' | 'alternative',
+    viewText: string,
+  ) => void;
+  onRevealSilentRound?: (roundId: string) => void;
+  onPostReportToChannel?: (channelId: string, body: string) => void;
+  onCreateRoutine?: (input: {
+    title: string;
+    cadence: RoutineCadence;
+    steps: Array<{ label: string; proofRequired: boolean }>;
+  }) => void;
+  onStartRoutineRun?: (routineId: string) => void;
+  onUpdateRoutineStep?: (
+    routineId: string,
+    stepId: string,
+    nextDone: boolean,
+    proofRef?: string,
+  ) => void;
+  onCreateDeskRequest?: (input: {
+    kind: DeskRequestKind;
+    title: string;
+    details: string;
+    approverUid: string;
+    approverName: string;
+  }) => void;
+  onDecideDeskRequest?: (
+    requestId: string,
+    status: 'approved' | 'rejected',
+    note: string,
+  ) => void;
+  onSaveShipLink?: (link: ShipLink) => void;
+  onMarkDocReviewed?: (docId: string) => void;
+  onCreateScopeChange?: (req: ScopeChangeRequest) => void;
+  onDecideScopeChange?: (id: string, status: 'approved' | 'declined') => void;
+  onCreateInvoice?: (invoice: MilestoneInvoice) => void;
+  onUpdateInvoiceStatus?: (id: string, status: MilestoneInvoice['status']) => void;
+  onCreateBugReport?: (input: {
+    title: string;
+    customerName: string;
+    customerContact: string;
+    complaintExcerpt: string;
+    severity: BugReportItem['severity'];
+  }) => void;
+  onUpdateBugStatus?: (
+    id: string,
+    status: BugReportItem['status'],
+    linkedPrUrl?: string,
+  ) => void;
+  onNotifyBugCustomer?: (id: string) => void;
+  onCreateReleaseRoom?: (input: {
+    version: string;
+    title: string;
+    targetDate: string;
+    rollbackPlan: string;
+  }) => void;
+  onToggleReleaseChecklist?: (releaseId: string, itemId: string) => void;
+  onSignOffRelease?: (releaseId: string, roleLabel: string) => void;
+  onUpdateReleaseStatus?: (releaseId: string, status: ReleaseRoom['status']) => void;
+  onUpdateReleaseRollback?: (releaseId: string, rollbackPlan: string) => void;
+  onCreateIncidentRoom?: (input: { title: string; severity: IncidentRoom['severity'] }) => void;
+  onAddIncidentEvent?: (incidentId: string, text: string) => void;
+  onUpdateIncidentStatus?: (incidentId: string, status: IncidentRoom['status']) => void;
+  onSaveIncidentReport?: (incidentId: string, report: string) => void;
   onCreateApproval: (input: {
     subject: string;
     details: string;
@@ -271,6 +368,45 @@ export function WorkHubPanel({
   onCreateClientPortal,
   onRevokeClientPortal,
   onPreviewClientPortal,
+  channelMessages = {},
+  silentFirstRounds = [],
+  routines = [],
+  deskRequests = [],
+  shipLinksByTaskId = {},
+  reviewedDocsAt = {},
+  scopeChanges = [],
+  invoices = [],
+  bugReports = [],
+  releaseRooms = [],
+  incidentRooms = [],
+  onOpenWhyTask,
+  onCreateSilentRound,
+  onSubmitSilentView,
+  onRevealSilentRound,
+  onPostReportToChannel,
+  onCreateRoutine,
+  onStartRoutineRun,
+  onUpdateRoutineStep,
+  onCreateDeskRequest,
+  onDecideDeskRequest,
+  onSaveShipLink,
+  onMarkDocReviewed,
+  onCreateScopeChange,
+  onDecideScopeChange,
+  onCreateInvoice,
+  onUpdateInvoiceStatus,
+  onCreateBugReport,
+  onUpdateBugStatus,
+  onNotifyBugCustomer,
+  onCreateReleaseRoom,
+  onToggleReleaseChecklist,
+  onSignOffRelease,
+  onUpdateReleaseStatus,
+  onUpdateReleaseRollback,
+  onCreateIncidentRoom,
+  onAddIncidentEvent,
+  onUpdateIncidentStatus,
+  onSaveIncidentReport,
 }: WorkHubPanelProps) {
   // Combine self + workspace members + saved ChatMe contacts for people pickers
   const peopleOptions = useMemo(() => {
@@ -550,6 +686,20 @@ export function WorkHubPanel({
     { id: 'ripple', label: 'Ripple', count: rippleAlerts.length },
     { id: 'handover', label: 'Handover', count: handovers.length },
     { id: 'clients', label: 'Client Window', count: clientPortals.filter((p) => !p.revoked).length },
+    {
+      id: 'operations',
+      label: 'Operations',
+      count:
+        deskRequests.filter((r) => r.status === 'pending').length +
+        silentFirstRounds.filter((r) => r.status === 'collecting').length,
+    },
+    {
+      id: 'engineering',
+      label: 'Engineering',
+      count:
+        bugReports.filter((b) => b.status !== 'live').length +
+        incidentRooms.filter((i) => i.status !== 'resolved').length,
+    },
   ];
 
   return (
@@ -727,6 +877,81 @@ export function WorkHubPanel({
           />
         )}
 
+        {/* OPERATIONS & INSIGHTS (Additive Phase 4: 11, 12, 14, 15, 16, 17) */}
+        {activeSubTab === 'operations' && (
+          <OperationsHubView
+            currentUid={currentUid}
+            currentUserName={currentUserName}
+            currentRole={currentRole}
+            workspaceId={workspace?.id || 'personal'}
+            members={members}
+            channels={channels}
+            channelMessages={channelMessages}
+            tasks={tasks}
+            promises={promises}
+            decisions={decisions}
+            expenses={expenses}
+            silentFirstRounds={silentFirstRounds}
+            routines={routines}
+            deskRequests={deskRequests}
+            onCreateTaskFromVoice={(input) => onCreateTask(input)}
+            onCreateSilentRound={(input) => onCreateSilentRound?.(input)}
+            onSubmitSilentView={(roundId, pos, text) => onSubmitSilentView?.(roundId, pos, text)}
+            onRevealSilentRound={(roundId) => onRevealSilentRound?.(roundId)}
+            onPostDailyCloseToChannel={(chId, body) => onPostReportToChannel?.(chId, body)}
+            onCreateRoutine={(input) => onCreateRoutine?.(input)}
+            onStartRoutineRun={(rid) => onStartRoutineRun?.(rid)}
+            onUpdateRoutineStep={(rid, sid, done, proofRef) =>
+              onUpdateRoutineStep?.(rid, sid, done, proofRef)
+            }
+            onCreateDeskRequest={(input) => onCreateDeskRequest?.(input)}
+            onDecideDeskRequest={(id, status, note) => onDecideDeskRequest?.(id, status, note)}
+            onJumpToChannel={onJumpToChannel}
+          />
+        )}
+
+        {/* ENGINEERING & DELIVERY (Additive Phase 4: Tech 1-10) */}
+        {activeSubTab === 'engineering' && (
+          <EngineeringHubView
+            currentUid={currentUid}
+            currentUserName={currentUserName}
+            currentRole={currentRole}
+            workspaceId={workspace?.id || 'personal'}
+            members={members}
+            tasks={tasks}
+            promises={promises}
+            decisions={decisions}
+            documents={documents}
+            proofSubmissionsByTaskId={proofSubmissionsByTaskId}
+            shipLinksByTaskId={shipLinksByTaskId}
+            reviewedDocsAt={reviewedDocsAt}
+            scopeChanges={scopeChanges}
+            invoices={invoices}
+            bugReports={bugReports}
+            releaseRooms={releaseRooms}
+            incidentRooms={incidentRooms}
+            onSaveShipLink={(link) => onSaveShipLink?.(link)}
+            onOpenWhy={(task) => onOpenWhyTask?.(task)}
+            onMarkDocReviewed={(docId) => onMarkDocReviewed?.(docId)}
+            onCreateScopeChange={(req) => onCreateScopeChange?.(req)}
+            onDecideScopeChange={(id, status) => onDecideScopeChange?.(id, status)}
+            onCreateInvoice={(inv) => onCreateInvoice?.(inv)}
+            onUpdateInvoiceStatus={(id, status) => onUpdateInvoiceStatus?.(id, status)}
+            onCreateBugReport={(input) => onCreateBugReport?.(input)}
+            onUpdateBugStatus={(id, status, prUrl) => onUpdateBugStatus?.(id, status, prUrl)}
+            onNotifyBugCustomer={(id) => onNotifyBugCustomer?.(id)}
+            onCreateReleaseRoom={(input) => onCreateReleaseRoom?.(input)}
+            onToggleReleaseChecklist={(rid, iid) => onToggleReleaseChecklist?.(rid, iid)}
+            onSignOffRelease={(rid, roleLabel) => onSignOffRelease?.(rid, roleLabel)}
+            onUpdateReleaseStatus={(rid, status) => onUpdateReleaseStatus?.(rid, status)}
+            onUpdateReleaseRollback={(rid, plan) => onUpdateReleaseRollback?.(rid, plan)}
+            onCreateIncidentRoom={(input) => onCreateIncidentRoom?.(input)}
+            onAddIncidentEvent={(iid, text) => onAddIncidentEvent?.(iid, text)}
+            onUpdateIncidentStatus={(iid, status) => onUpdateIncidentStatus?.(iid, status)}
+            onSaveIncidentReport={(iid, report) => onSaveIncidentReport?.(iid, report)}
+          />
+        )}
+
         {/* TASKS */}
         {activeSubTab === 'tasks' && (
           <div className="max-w-3xl space-y-5">
@@ -785,6 +1010,42 @@ export function WorkHubPanel({
                   </select>
                 </div>
               </div>
+              {/* 13. Load Check (inline workload insight before assigning) */}
+              {taskAssignee !== CUSTOM_PERSON_SENTINEL &&
+                (() => {
+                  const selectedPerson = peopleOptions.find((p) => p.uid === taskAssignee);
+                  const load = computeMemberLoad({
+                    uid: taskAssignee,
+                    displayName: selectedPerson?.label || currentUserName,
+                    tasks,
+                    promises,
+                  });
+                  return (
+                    <div
+                      data-testid="load-check-banner"
+                      className={`px-3 py-2 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        load.level === 'heavy'
+                          ? 'bg-rose-50 border-rose-200 text-rose-800'
+                          : load.level === 'balanced'
+                            ? 'bg-amber-50 border-amber-200 text-amber-800'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      }`}
+                    >
+                      <span>
+                        <strong>Load Check ({load.displayName}):</strong>{' '}
+                        <span className="font-mono tabular-nums">
+                          {load.openTasks} open task{load.openTasks === 1 ? '' : 's'} ·{' '}
+                          {load.openPromises} promise{load.openPromises === 1 ? '' : 's'} ·{' '}
+                          {load.dueSoonCount} due soon
+                          {load.overdueCount > 0 ? ` · ${load.overdueCount} overdue` : ''}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] uppercase font-semibold">
+                        {load.level}
+                      </span>
+                    </div>
+                  );
+                })()}
               {taskAssignee === CUSTOM_PERSON_SENTINEL && (
                 <input
                   type="text"
@@ -893,6 +1154,16 @@ export function WorkHubPanel({
                     </div>
 
                     <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                      {onOpenWhyTask && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenWhyTask(task)}
+                          aria-label={`Why task ${task.title} exists`}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                        >
+                          Why
+                        </button>
+                      )}
                       {task.proofRequired && onOpenProofSheet && (
                         <button
                           type="button"

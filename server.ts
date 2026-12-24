@@ -16,6 +16,12 @@ import {
   clientWindowRevokeHandler,
 } from './api/client-window.ts';
 import { smsFallbackHandler } from './api/sms-fallback.ts';
+import {
+  askCompanyHandler,
+  incidentReportHandler,
+  scopeGuardHandler,
+  voiceToTaskHandler,
+} from './api/phase4-ai.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -88,6 +94,22 @@ async function startServer() {
 
   app.post('/api/alerts/sms-fallback', (req, res) => {
     void smsFallbackHandler(req, res);
+  });
+
+  app.post('/api/phase4/voice-to-task', (req, res) => {
+    void voiceToTaskHandler(req, res);
+  });
+
+  app.post('/api/phase4/ask-company', (req, res) => {
+    void askCompanyHandler(req, res);
+  });
+
+  app.post('/api/phase4/scope-guard', (req, res) => {
+    void scopeGuardHandler(req, res);
+  });
+
+  app.post('/api/phase4/incident-report', (req, res) => {
+    void incidentReportHandler(req, res);
   });
 
   if (IS_PROD) {
