@@ -594,7 +594,7 @@ export function Sidebar({
       </div>
 
       {/* Tab Body */}
-      <div key={activeTab} className="flex-1 overflow-y-auto animate-chatme-screen-in">
+      <div key={activeTab} className="flex-1 overflow-y-auto chatme-screen-3d">
         {activeTab === 'workspaces' && (
           <WorkspacesPanel
             workspace={workspace}
@@ -1558,24 +1558,31 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Native Mobile Bottom Navigation Bar */}
+      {/* Sleek Frosted Mobile Bottom Navigation Dock */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden shrink-0 border-t border-slate-200 bg-white/95 backdrop-blur-xs safe-pb grid grid-cols-5"
+        className="md:hidden shrink-0 border-t border-slate-200/80 chatme-nav-glass pb-[max(0.45rem,env(safe-area-inset-bottom))] grid grid-cols-5"
       >
         <button
           type="button"
           onClick={() => onChangeTab('chats')}
           aria-label="Chats"
           aria-current={activeTab === 'chats' ? 'page' : undefined}
-          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+          className={`relative min-h-[60px] pt-2.5 pb-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer chatme-press-3d ${
             activeTab === 'chats' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <span className="relative inline-flex items-center justify-center">
-            <MessageSquare className="w-4 h-4" />
+          {activeTab === 'chats' && (
+            <span aria-hidden="true" className="absolute top-0 w-7 h-[2.5px] rounded-full bg-[#0E4DA4]" />
+          )}
+          <span
+            className={`relative inline-flex items-center justify-center chatme-tab-icon ${
+              activeTab === 'chats' ? 'chatme-tab-icon-active' : ''
+            }`}
+          >
+            <MessageSquare className="w-[21px] h-[21px]" strokeWidth={activeTab === 'chats' ? 2.15 : 1.7} />
             {totalUnreadMessages > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums shadow-xs">
                 {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
               </span>
             )}
@@ -1588,14 +1595,21 @@ export function Sidebar({
           onClick={() => onChangeTab('workspaces')}
           aria-label="Workspaces"
           aria-current={activeTab === 'workspaces' ? 'page' : undefined}
-          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+          className={`relative min-h-[60px] pt-2.5 pb-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer chatme-press-3d ${
             activeTab === 'workspaces' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <span className="relative inline-flex items-center justify-center">
-            <Building2 className="w-4 h-4" />
+          {activeTab === 'workspaces' && (
+            <span aria-hidden="true" className="absolute top-0 w-7 h-[2.5px] rounded-full bg-[#0E4DA4]" />
+          )}
+          <span
+            className={`relative inline-flex items-center justify-center chatme-tab-icon ${
+              activeTab === 'workspaces' ? 'chatme-tab-icon-active' : ''
+            }`}
+          >
+            <Building2 className="w-[21px] h-[21px]" strokeWidth={activeTab === 'workspaces' ? 2.15 : 1.7} />
             {incomingTeamInvites.length > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums shadow-xs">
                 {incomingTeamInvites.length}
               </span>
             )}
@@ -1608,14 +1622,21 @@ export function Sidebar({
           onClick={() => onChangeTab('workhub')}
           aria-label="Work Hub"
           aria-current={activeTab === 'workhub' ? 'page' : undefined}
-          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+          className={`relative min-h-[60px] pt-2.5 pb-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer chatme-press-3d ${
             activeTab === 'workhub' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <span className="relative inline-flex items-center justify-center">
-            <Briefcase className="w-4 h-4" />
+          {activeTab === 'workhub' && (
+            <span aria-hidden="true" className="absolute top-0 w-7 h-[2.5px] rounded-full bg-[#0E4DA4]" />
+          )}
+          <span
+            className={`relative inline-flex items-center justify-center chatme-tab-icon ${
+              activeTab === 'workhub' ? 'chatme-tab-icon-active' : ''
+            }`}
+          >
+            <Briefcase className="w-[21px] h-[21px]" strokeWidth={activeTab === 'workhub' ? 2.15 : 1.7} />
             {openWorkItemsCount > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums shadow-xs">
                 {openWorkItemsCount > 99 ? '99+' : openWorkItemsCount}
               </span>
             )}
@@ -1628,19 +1649,26 @@ export function Sidebar({
           onClick={() => onChangeTab('contacts')}
           aria-label="Contacts"
           aria-current={activeTab === 'contacts' ? 'page' : undefined}
-          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+          className={`relative min-h-[60px] pt-2.5 pb-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer chatme-press-3d ${
             activeTab === 'contacts' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <span className="relative inline-flex items-center justify-center">
-            <Users className="w-4 h-4" />
+          {activeTab === 'contacts' && (
+            <span aria-hidden="true" className="absolute top-0 w-7 h-[2.5px] rounded-full bg-[#0E4DA4]" />
+          )}
+          <span
+            className={`relative inline-flex items-center justify-center chatme-tab-icon ${
+              activeTab === 'contacts' ? 'chatme-tab-icon-active' : ''
+            }`}
+          >
+            <Users className="w-[21px] h-[21px]" strokeWidth={activeTab === 'contacts' ? 2.15 : 1.7} />
             {incomingPendingRequests.length > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-3.5 px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#0E4DA4] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums shadow-xs">
                 {incomingPendingRequests.length}
               </span>
             )}
           </span>
-          <span>Contacts</span>
+          <span>People</span>
         </button>
 
         <button
@@ -1648,12 +1676,21 @@ export function Sidebar({
           onClick={() => onChangeTab('profile')}
           aria-label="Profile"
           aria-current={activeTab === 'profile' ? 'page' : undefined}
-          className={`min-h-[54px] py-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+          className={`relative min-h-[60px] pt-2.5 pb-1 flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer chatme-press-3d ${
             activeTab === 'profile' ? 'text-[#0E4DA4]' : 'text-slate-500 hover:text-slate-800'
           }`}
         >
-          <User className="w-4 h-4" />
-          <span>Profile</span>
+          {activeTab === 'profile' && (
+            <span aria-hidden="true" className="absolute top-0 w-7 h-[2.5px] rounded-full bg-[#0E4DA4]" />
+          )}
+          <span
+            className={`relative inline-flex items-center justify-center chatme-tab-icon ${
+              activeTab === 'profile' ? 'chatme-tab-icon-active' : ''
+            }`}
+          >
+            <User className="w-[21px] h-[21px]" strokeWidth={activeTab === 'profile' ? 2.15 : 1.7} />
+          </span>
+          <span>Me</span>
         </button>
       </nav>
     </aside>

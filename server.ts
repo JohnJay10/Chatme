@@ -10,6 +10,12 @@ import v1PublicHandler from './api/v1-public.ts';
 import businessSuggestHandler from './api/business-suggest.ts';
 import businessConflictHandler from './api/business-conflict.ts';
 import { flwInitHandler, flwVerifyHandler, flwWebhookHandler } from './api/payments-flw.ts';
+import {
+  clientWindowGetHandler,
+  clientWindowPublishHandler,
+  clientWindowRevokeHandler,
+} from './api/client-window.ts';
+import { smsFallbackHandler } from './api/sms-fallback.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
@@ -66,6 +72,22 @@ async function startServer() {
 
   app.post('/api/payments/flw/webhook', (req, res) => {
     void flwWebhookHandler(req, res);
+  });
+
+  app.post('/api/client-window/publish', (req, res) => {
+    void clientWindowPublishHandler(req, res);
+  });
+
+  app.post('/api/client-window/revoke', (req, res) => {
+    void clientWindowRevokeHandler(req, res);
+  });
+
+  app.get('/api/client-window/:token', (req, res) => {
+    clientWindowGetHandler(req, res);
+  });
+
+  app.post('/api/alerts/sms-fallback', (req, res) => {
+    void smsFallbackHandler(req, res);
   });
 
   if (IS_PROD) {

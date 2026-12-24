@@ -598,6 +598,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHandoverPlan(data, workspaceId, handoverId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'leavingUid', 'leavingName', 'reason', 'leaveDate', 'status', 'itemCount', 'items', 'createdByUid', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'leavingUid', 'leavingName', 'reason', 'leaveDate', 'status', 'itemCount', 'items', 'createdByUid', 'createdByName', 'createdAt'])
+        && data.id == handoverId
+        && data.workspaceId == workspaceId
+        && isValidId(data.leavingUid)
+        && data.leavingName is string && data.leavingName.size() >= 1 && data.leavingName.size() <= 80
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && data.leaveDate is string && data.leaveDate.size() >= 10 && data.leaveDate.size() <= 32
+        && data.status == 'completed'
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 200
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200 && data.items[0] is map
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClientPortal(data, workspaceId, portalId) {
+      return data.keys().hasAll(['id', 'workspaceId', 'clientName', 'projectTitle', 'tokenHash', 'revoked', 'approvedTaskIds', 'approvedDocIds', 'approvedExpenseIds', 'createdByUid', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'clientName', 'projectTitle', 'tokenHash', 'revoked', 'expiresAt', 'approvedTaskIds', 'approvedDocIds', 'approvedExpenseIds', 'createdByUid', 'createdByName', 'createdAt', 'revokedAt'])
+        && data.id == portalId
+        && data.workspaceId == workspaceId
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 100
+        && data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 120
+        && data.tokenHash is string && data.tokenHash.size() == 64 && data.tokenHash.matches('^[a-f0-9]+$')
+        && data.revoked is bool
+        && (!('expiresAt' in data) || data.expiresAt is timestamp)
+        && data.approvedTaskIds is list && data.approvedTaskIds.size() <= 100
+        && data.approvedDocIds is list && data.approvedDocIds.size() <= 100
+        && data.approvedExpenseIds is list && data.approvedExpenseIds.size() <= 100
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+        && data.createdAt is timestamp
+        && (!('revokedAt' in data) || data.revokedAt is timestamp);
+    }
+
     function isValidApprovalRequest(data, workspaceId, approvalId) {
       return data.keys().hasAll(['id', 'workspaceId', 'subject', 'requesterUid', 'approverUid', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'sourceMessageId', 'subject', 'details', 'fileName', 'requesterUid', 'requesterName', 'approverUid', 'approverName', 'status', 'auditTrail', 'createdAt', 'updatedAt'])
@@ -1617,6 +1653,49 @@ service cloud.firestore {
           && incoming().usedCount >= existing().usedCount
           && incoming().safetyBypassCount >= existing().safetyBypassCount
           && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /handovers/{handoverId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceActiveMember(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(handoverId)
+          && isValidHandoverPlan(incoming(), workspaceId, handoverId)
+          && isWorkspaceActiveMember(workspaceId)
+          && (isWorkspaceOwnerOrAdmin(workspaceId) || incoming().leavingUid == request.auth.uid)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /clientPortals/{portalId} {
+        allow get, list: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isWorkspaceOwnerOrAdmin(workspaceId);
+        allow create: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(portalId)
+          && isValidClientPortal(incoming(), workspaceId, portalId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().revoked == false
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(workspaceId)
+          && isValidId(portalId)
+          && isValidClientPortal(incoming(), workspaceId, portalId)
+          && isWorkspaceOwnerOrAdmin(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().tokenHash == existing().tokenHash
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().revoked == true
+          && incoming().revokedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'revokedAt']);
         allow delete: if false;
       }
 

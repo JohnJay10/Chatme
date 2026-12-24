@@ -632,6 +632,48 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "name", "prefix", "keyHash", "revoked", "createdByUid", "createdAt"]
+    },
+    "HandoverPlan": {
+      "title": "HandoverPlan",
+      "description": "Completed exit or leave handover checklist reassigning open promises, tasks, decisions, approvals, and expenses.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leavingUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leavingName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "leaveDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["completed"] },
+        "itemCount": { "type": "number" },
+        "items": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "leavingUid", "leavingName", "reason", "leaveDate", "status", "itemCount", "items", "createdByUid", "createdByName", "createdAt"]
+    },
+    "ClientPortal": {
+      "title": "ClientPortal",
+      "description": "Secure isolated client window metadata storing only SHA-256 tokenHash and allow-listed approved milestone, file, and payment summaries.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "projectTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "revoked": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "approvedTaskIds": { "type": "array" },
+        "approvedDocIds": { "type": "array" },
+        "approvedExpenseIds": { "type": "array" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "clientName", "projectTitle", "tokenHash", "revoked", "approvedTaskIds", "approvedDocIds", "approvedExpenseIds", "createdByUid", "createdByName", "createdAt"]
     }
   },
   "firestore": {
@@ -746,6 +788,14 @@
     "/workspaces/{workspaceId}/urgencyCounters/{counterId}": {
       "schema": { "$ref": "#/entities/UrgencyCounter" },
       "description": "Per-member weekly urgent alert quota counters with unlimited safety bypass tracking."
+    },
+    "/workspaces/{workspaceId}/handovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/HandoverPlan" },
+      "description": "Immutable completed handover checklists reassigning open work before leave or exit."
+    },
+    "/workspaces/{workspaceId}/clientPortals/{portalId}": {
+      "schema": { "$ref": "#/entities/ClientPortal" },
+      "description": "Admin-managed isolated client window metadata storing SHA-256 token hashes and allow-listed item IDs."
     },
     "/workspaces/{workspaceId}/approvals/{approvalId}": {
       "schema": { "$ref": "#/entities/ApprovalRequest" },

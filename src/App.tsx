@@ -85,6 +85,18 @@ import {
   type RoleExpenseLimits,
   type UrgencyCounter,
 } from './lib/phase2Workflows';
+import { ClientPortalPublicView } from './components/ClientWindowSheet';
+import { OfflineQueueBar, SmsFallbackSheet } from './components/OfflineQueueBar';
+import {
+  applyHandoverReassignments,
+  enqueueOfflineItem,
+  removeQueueItem,
+  type ClientPortal,
+  type ClientPortalSnapshot,
+  type HandoverItem,
+  type HandoverPlan,
+  type OfflineQueueItem,
+} from './lib/phase3Workflows';
 import {
   DEFAULT_SUBSCRIPTION,
   getCallTimeLimitStatus,
@@ -470,6 +482,12 @@ function ChatMeWorkspace() {
   const [expenseBusy, setExpenseBusy] = useState(false);
   const [expenseServerMsg, setExpenseServerMsg] = useState<string | null>(null);
   const [phase2SettingsOpen, setPhase2SettingsOpen] = useState(false);
+  // Strictly additive Phase 3 Business Workflows state
+  const [handovers, setHandovers] = useState<HandoverPlan[]>([]);
+  const [clientPortals, setClientPortals] = useState<ClientPortal[]>([]);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>([]);
+  const [previewClientPortal, setPreviewClientPortal] = useState<ClientPortal | null>(null);
+  const [smsFallbackOpen, setSmsFallbackOpen] = useState(false);
   const [subscription, setSubscription] = useState<WorkspaceSubscription>(DEFAULT_SUBSCRIPTION);
   const [pendingInvite, setPendingInvite] = useState<{
     token: string;
@@ -1113,6 +1131,46 @@ function ChatMeWorkspace() {
       // ignore quota errors
     }
   }, [phase2StorageKey, expenses, urgencyCounters, urgencyQuotaDefault, roleExpenseLimits]);
+
+  // Hydrate & persist Phase 3 Business Workflows & Bad Network Queue locally (additive)
+  const phase3StorageKey = userProfile
+    ? `chatme_phase3_v1_${isDemoMode ? 'demo' : 'real'}_${userProfile.uid}`
+    : null;
+
+  useEffect(() => {
+    if (!phase3StorageKey) {
+      setHandovers([]);
+      setClientPortals([]);
+      setOfflineQueue([]);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(phase3StorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        handovers?: HandoverPlan[];
+        clientPortals?: ClientPortal[];
+        offlineQueue?: OfflineQueueItem[];
+      };
+      if (Array.isArray(parsed.handovers)) setHandovers(parsed.handovers);
+      if (Array.isArray(parsed.clientPortals)) setClientPortals(parsed.clientPortals);
+      if (Array.isArray(parsed.offlineQueue)) setOfflineQueue(parsed.offlineQueue);
+    } catch {
+      // ignore corrupted local cache
+    }
+  }, [phase3StorageKey]);
+
+  useEffect(() => {
+    if (!phase3StorageKey) return;
+    try {
+      localStorage.setItem(
+        phase3StorageKey,
+        JSON.stringify({ handovers, clientPortals, offlineQueue }),
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [phase3StorageKey, handovers, clientPortals, offlineQueue]);
 
   // Real-time Firestore listener for ALL workspaces user owns OR is a member of
   useEffect(() => {
@@ -4471,6 +4529,26 @@ function ChatMeWorkspace() {
       const wsId = enterprise.workspace?.id || 'personal';
       const ch = enterprise.channels.find((c) => c.id === channelId);
       const me = enterprise.members.find((m) => m.uid === userProfile.uid);
+      if (effectiveOffline && !extra?.isBot) {
+        const queuedId = makeClientId('oq');
+        setOfflineQueue((prev) =>
+          enqueueOfflineItem(prev, {
+            clientId: queuedId,
+            kind: 'channel_message',
+            label: `Message in #${ch?.name || 'channel'}`,
+            summary: body.trim().slice(0, 140),
+            channelId,
+            payload: {
+              channelId,
+              body,
+              parentMessageId: extra?.parentMessageId,
+              urgency: extra?.urgency,
+            },
+            createdAt: nowIso,
+          }),
+        );
+        return;
+      }
       const expiresAt = ch
         ? computeDisappearingExpiryIso(ch.disappearingTtlSec, nowIso)
         : undefined;
@@ -4524,8 +4602,44 @@ function ChatMeWorkspace() {
         });
       }
     },
-    [userProfile, enterprise.workspace, enterprise.channels, enterprise.members, isDemoMode, fbUser],
+    [userProfile, enterprise.workspace, enterprise.channels, enterprise.members, isDemoMode, fbUser, effectiveOffline],
   );
+
+  // Flush queued Bad Network Mode items automatically when connectivity returns
+  const flushOfflineWorkQueue = useCallback(() => {
+    if (effectiveOffline || offlineQueue.length === 0) return;
+    const snapshot = [...offlineQueue];
+    setOfflineQueue([]);
+    for (const item of snapshot) {
+      if (item.kind === 'channel_message') {
+        const channelId = String(item.payload.channelId || item.channelId || '');
+        const body = String(item.payload.body || '');
+        if (channelId && body) {
+          postChannelMessage(channelId, body, {
+            parentMessageId:
+              typeof item.payload.parentMessageId === 'string'
+                ? item.payload.parentMessageId
+                : undefined,
+            urgency:
+              item.payload.urgency === 'urgent' || item.payload.urgency === 'safety'
+                ? item.payload.urgency
+                : undefined,
+          });
+        }
+      }
+    }
+    appendAuditLog(
+      'network.queue.synced',
+      `${snapshot.length} queued action${snapshot.length === 1 ? '' : 's'}`,
+      'Flushed offline queue after reconnecting',
+    );
+  }, [effectiveOffline, offlineQueue, postChannelMessage]);
+
+  useEffect(() => {
+    if (!effectiveOffline && offlineQueue.length > 0) {
+      flushOfflineWorkQueue();
+    }
+  }, [effectiveOffline, offlineQueue.length, flushOfflineWorkQueue]);
 
   const runSlashCommandInChannel = useCallback(
     (channelId: string, rawBody: string): boolean => {
@@ -8378,6 +8492,177 @@ function ChatMeWorkspace() {
             postChannelMessage(channelId, body, { urgency: 'urgent' });
             appendAuditLog('ripple.update_sent', blockerTaskId, `Posted delay update to #${workspaceChannels.find((c) => c.id === channelId)?.name || channelId}`);
           }}
+          handovers={handovers.filter((h) => h.workspaceId === (enterprise.workspace?.id || 'personal'))}
+          clientPortals={clientPortals.filter((p) => p.workspaceId === (enterprise.workspace?.id || 'personal'))}
+          onExecuteHandover={(input: {
+            leavingUid: string;
+            leavingName: string;
+            reason: string;
+            leaveDate: string;
+            items: HandoverItem[];
+          }) => {
+            const nowIso = new Date().toISOString();
+            const wsId = enterprise.workspace?.id || 'personal';
+            const updated = applyHandoverReassignments({
+              leavingUid: input.leavingUid,
+              items: input.items,
+              promises,
+              tasks: enterprise.tasks,
+              decisions: decisionReceipts,
+              approvals: enterprise.approvals,
+              expenses,
+              nowIso,
+            });
+            setPromises(updated.promises);
+            setDecisionReceipts(updated.decisions);
+            setExpenses(updated.expenses);
+            setEnterprise((prev) => ({
+              ...prev,
+              tasks: updated.tasks,
+              approvals: updated.approvals,
+            }));
+            const planId = makeClientId('ho');
+            const plan: HandoverPlan = {
+              id: planId,
+              workspaceId: wsId,
+              leavingUid: input.leavingUid,
+              leavingName: input.leavingName,
+              reason: input.reason,
+              leaveDate: input.leaveDate,
+              status: 'completed',
+              itemCount: input.items.length,
+              items: input.items,
+              createdByUid: userProfile.uid,
+              createdByName: userProfile.displayName,
+              createdAt: nowIso,
+            };
+            setHandovers((prev) => [plan, ...prev]);
+            appendAuditLog(
+              'workspace.handover.completed',
+              input.leavingName,
+              `Transferred ${input.items.length} item${input.items.length === 1 ? '' : 's'} (${input.reason})`,
+            );
+            if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+              void setDoc(doc(db, 'workspaces', wsId, 'handovers', planId), {
+                ...plan,
+                createdByUid: fbUser.uid,
+                createdAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+          }}
+          onCreateClientPortal={async (input: {
+            clientName: string;
+            projectTitle: string;
+            welcomeNote: string;
+            expiryDays: number;
+            approvedTaskIds: string[];
+            approvedDocIds: string[];
+            approvedExpenseIds: string[];
+            snapshot: ClientPortalSnapshot;
+          }) => {
+            const wsId = enterprise.workspace?.id || 'personal';
+            const portalId = makeClientId('cp');
+            const expiresAt = new Date(Date.now() + Math.max(1, input.expiryDays) * 86400_000).toISOString();
+            try {
+              const idToken =
+                !isDemoMode && fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+              const res = await fetch('/api/client-window/publish', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                body: JSON.stringify({
+                  portalId,
+                  expiresAt,
+                  originUrl: window.location.origin,
+                  snapshot: input.snapshot,
+                }),
+              });
+              const data = (await res.json()) as {
+                ok?: boolean;
+                error?: string;
+                portalId?: string;
+                tokenHash?: string;
+                previewToken?: string;
+                shareUrl?: string;
+                expiresAt?: string;
+              };
+              if (!res.ok || !data.ok || !data.tokenHash || !data.shareUrl) {
+                return { ok: false, error: data.error || 'Could not publish client link.' };
+              }
+              const nowIso = new Date().toISOString();
+              const nextPortal: ClientPortal = {
+                id: data.portalId || portalId,
+                workspaceId: wsId,
+                clientName: input.clientName,
+                projectTitle: input.projectTitle,
+                tokenHash: data.tokenHash,
+                shareUrl: data.shareUrl,
+                previewToken: data.previewToken,
+                expiresAt: data.expiresAt || expiresAt,
+                revoked: false,
+                createdByUid: userProfile.uid,
+                createdByName: userProfile.displayName,
+                createdAt: nowIso,
+                approvedTaskIds: input.approvedTaskIds,
+                approvedDocIds: input.approvedDocIds,
+                approvedExpenseIds: input.approvedExpenseIds,
+                snapshot: input.snapshot,
+              };
+              setClientPortals((prev) => [nextPortal, ...prev]);
+              appendAuditLog('client_window.published', input.clientName, input.projectTitle);
+              if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+                void setDoc(doc(db, 'workspaces', wsId, 'clientPortals', nextPortal.id), {
+                  id: nextPortal.id,
+                  workspaceId: wsId,
+                  clientName: nextPortal.clientName.slice(0, 100),
+                  projectTitle: nextPortal.projectTitle.slice(0, 120),
+                  tokenHash: nextPortal.tokenHash,
+                  revoked: false,
+                  expiresAt: Timestamp.fromDate(new Date(expiresAt)),
+                  approvedTaskIds: nextPortal.approvedTaskIds.slice(0, 100),
+                  approvedDocIds: nextPortal.approvedDocIds.slice(0, 100),
+                  approvedExpenseIds: nextPortal.approvedExpenseIds.slice(0, 100),
+                  createdByUid: fbUser.uid,
+                  createdByName: userProfile.displayName.slice(0, 80),
+                  createdAt: serverTimestamp(),
+                }).catch(() => undefined);
+              }
+              return { ok: true };
+            } catch {
+              return { ok: false, error: 'You appear to be offline. Reconnect to publish a client link.' };
+            }
+          }}
+          onRevokeClientPortal={async (portalId: string) => {
+            const revokedAt = new Date().toISOString();
+            setClientPortals((prev) =>
+              prev.map((p) => (p.id === portalId ? { ...p, revoked: true, revokedAt } : p)),
+            );
+            try {
+              const idToken =
+                !isDemoMode && fbUser ? await fbUser.getIdToken().catch(() => null) : null;
+              await fetch('/api/client-window/revoke', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                },
+                body: JSON.stringify({ portalId }),
+              });
+            } catch {
+              // ignore offline revoke error
+            }
+            const wsId = enterprise.workspace?.id || 'personal';
+            if (!isDemoMode && fbUser && fbUser.emailVerified && wsId !== 'personal') {
+              void updateDoc(doc(db, 'workspaces', wsId, 'clientPortals', portalId), {
+                revoked: true,
+                revokedAt: serverTimestamp(),
+              }).catch(() => undefined);
+            }
+            appendAuditLog('client_window.revoked', portalId, 'Revoked external client access link');
+          }}
+          onPreviewClientPortal={(portal) => setPreviewClientPortal(portal)}
           onCreateApproval={(input) => {
             const nowIso = new Date().toISOString();
             const apprId = makeClientId('appr');
@@ -10945,11 +11230,44 @@ function ChatMeWorkspace() {
           </>
         );
       })()}
+
+      <OfflineQueueBar
+        isOffline={effectiveOffline}
+        queue={offlineQueue}
+        onSyncNow={flushOfflineWorkQueue}
+        onDiscardItem={(clientId) => setOfflineQueue((prev) => removeQueueItem(prev, clientId))}
+        onOpenSmsFallback={() => setSmsFallbackOpen(true)}
+      />
+
+      <SmsFallbackSheet
+        open={smsFallbackOpen}
+        workspaceName={enterprise.workspace?.name || 'ChatMe'}
+        senderName={userProfile.displayName}
+        onClose={() => setSmsFallbackOpen(false)}
+      />
+
+      {previewClientPortal && (
+        <ClientPortalPublicView
+          previewSnapshot={previewClientPortal.snapshot}
+          onClosePreview={() => setPreviewClientPortal(null)}
+        />
+      )}
     </div>
   );
 }
 
 export default function App() {
+  const clientPortalToken =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('clientPortal')?.trim() || ''
+      : '';
+  if (clientPortalToken) {
+    return (
+      <ErrorBoundary>
+        <ClientPortalPublicView token={clientPortalToken} />
+      </ErrorBoundary>
+    );
+  }
   return (
     <ErrorBoundary>
       <ChatMeWorkspace />

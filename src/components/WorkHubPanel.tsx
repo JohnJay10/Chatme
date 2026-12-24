@@ -61,6 +61,14 @@ import {
 import type { WorkspaceRole } from '../lib/enterpriseLogic';
 import { ExpensesListView } from './ExpenseSheets';
 import { RippleAlertsView } from './RippleAlertsSheet';
+import { HandoverView } from './HandoverSheet';
+import { ClientWindowManagerView } from './ClientWindowSheet';
+import type {
+  ClientPortal,
+  ClientPortalSnapshot,
+  HandoverItem,
+  HandoverPlan,
+} from '../lib/phase3Workflows';
 
 export type WorkHubSubTab =
   | 'tasks'
@@ -73,7 +81,9 @@ export type WorkHubSubTab =
   | 'promises'
   | 'decisions'
   | 'expenses'
-  | 'ripple';
+  | 'ripple'
+  | 'handover'
+  | 'clients';
 
 interface WorkHubPanelProps {
   activeSubTab: WorkHubSubTab;
@@ -122,6 +132,28 @@ interface WorkHubPanelProps {
   onOpenExpense?: (expense: ExpenseRequest) => void;
   onOpenPhase2Settings?: () => void;
   onSendRippleUpdate?: (channelId: string, body: string, blockerTaskId: string) => void;
+  // Strictly additive Phase 3 props (optional)
+  handovers?: HandoverPlan[];
+  clientPortals?: ClientPortal[];
+  onExecuteHandover?: (input: {
+    leavingUid: string;
+    leavingName: string;
+    reason: string;
+    leaveDate: string;
+    items: HandoverItem[];
+  }) => void;
+  onCreateClientPortal?: (input: {
+    clientName: string;
+    projectTitle: string;
+    welcomeNote: string;
+    expiryDays: number;
+    approvedTaskIds: string[];
+    approvedDocIds: string[];
+    approvedExpenseIds: string[];
+    snapshot: ClientPortalSnapshot;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onRevokeClientPortal?: (portalId: string) => Promise<void>;
+  onPreviewClientPortal?: (portal: ClientPortal) => void;
   onCreateApproval: (input: {
     subject: string;
     details: string;
@@ -233,6 +265,12 @@ export function WorkHubPanel({
   onOpenExpense,
   onOpenPhase2Settings,
   onSendRippleUpdate,
+  handovers = [],
+  clientPortals = [],
+  onExecuteHandover,
+  onCreateClientPortal,
+  onRevokeClientPortal,
+  onPreviewClientPortal,
 }: WorkHubPanelProps) {
   // Combine self + workspace members + saved ChatMe contacts for people pickers
   const peopleOptions = useMemo(() => {
@@ -510,10 +548,12 @@ export function WorkHubPanel({
     { id: 'decisions', label: 'Decisions', count: decisions.length },
     { id: 'expenses', label: 'Expenses', count: expenses.filter((e) => e.status !== 'paid' && e.status !== 'rejected').length },
     { id: 'ripple', label: 'Ripple', count: rippleAlerts.length },
+    { id: 'handover', label: 'Handover', count: handovers.length },
+    { id: 'clients', label: 'Client Window', count: clientPortals.filter((p) => !p.revoked).length },
   ];
 
   return (
-    <main className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 overflow-hidden animate-chatme-screen-in">
+    <main className="flex-1 flex flex-col h-full bg-[#F5F8FC] min-w-0 overflow-hidden chatme-screen-3d">
       {/* Header */}
       <header className="px-4 sm:px-6 md:pr-[132px] py-3.5 bg-white border-b border-slate-200 shrink-0 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -587,7 +627,7 @@ export function WorkHubPanel({
       </header>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 pb-20 md:pb-8">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 pb-28 md:pb-8">
         {/* NEEDS ME (Additive) */}
         {activeSubTab === 'needs_me' && (
           <NeedsMeView
@@ -650,6 +690,41 @@ export function WorkHubPanel({
               }
             />
           </div>
+        )}
+
+        {/* HANDOVER MODE (Additive Phase 3) */}
+        {activeSubTab === 'handover' && (
+          <HandoverView
+            currentUid={currentUid}
+            members={members}
+            promises={promises}
+            tasks={tasks}
+            decisions={decisions}
+            approvals={approvals}
+            expenses={expenses}
+            handovers={handovers}
+            onExecuteHandover={(input) => onExecuteHandover?.(input)}
+          />
+        )}
+
+        {/* CLIENT WINDOW (Additive Phase 3) */}
+        {activeSubTab === 'clients' && (
+          <ClientWindowManagerView
+            workspaceName={workspace?.name || 'Workspace'}
+            tasks={tasks}
+            documents={documents}
+            expenses={expenses}
+            portals={clientPortals}
+            onCreatePortal={async (input) =>
+              onCreateClientPortal
+                ? onCreateClientPortal(input)
+                : { ok: false, error: 'Client Window handler unavailable.' }
+            }
+            onRevokePortal={async (portalId) => {
+              if (onRevokeClientPortal) await onRevokeClientPortal(portalId);
+            }}
+            onPreviewPortal={(portal) => onPreviewClientPortal?.(portal)}
+          />
         )}
 
         {/* TASKS */}
