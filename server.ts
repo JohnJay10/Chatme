@@ -1,27 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import healthHandler from './api/health.ts';
-import iceServersHandler from './api/ice-servers.ts';
-import sessionHandler from './api/session.ts';
-import aiSummaryHandler from './api/ai-summary.ts';
-import billingCheckoutHandler from './api/billing-checkout.ts';
-import v1PublicHandler from './api/v1-public.ts';
-import businessSuggestHandler from './api/business-suggest.ts';
-import businessConflictHandler from './api/business-conflict.ts';
-import { flwInitHandler, flwVerifyHandler, flwWebhookHandler } from './api/payments-flw.ts';
+import healthHandler from './api/_handlers/health.ts';
+import iceServersHandler from './api/_handlers/ice-servers.ts';
+import sessionHandler from './api/_handlers/session.ts';
+import aiSummaryHandler from './api/_handlers/ai-summary.ts';
+import billingCheckoutHandler from './api/_handlers/billing-checkout.ts';
+import v1PublicHandler from './api/_handlers/v1-public.ts';
+import businessSuggestHandler from './api/_handlers/business-suggest.ts';
+import businessConflictHandler from './api/_handlers/business-conflict.ts';
+import { flwInitHandler, flwVerifyHandler, flwWebhookHandler } from './api/_handlers/payments-flw.ts';
 import {
   clientWindowGetHandler,
   clientWindowPublishHandler,
   clientWindowRevokeHandler,
-} from './api/client-window.ts';
-import { smsFallbackHandler } from './api/sms-fallback.ts';
+} from './api/_handlers/client-window.ts';
+import { smsFallbackHandler } from './api/_handlers/sms-fallback.ts';
 import {
   askCompanyHandler,
   incidentReportHandler,
   scopeGuardHandler,
   voiceToTaskHandler,
-} from './api/phase4-ai.ts';
+} from './api/_handlers/phase4-ai.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';

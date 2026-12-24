@@ -5,7 +5,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/*.ts": {
+    "api/index.ts": {
       "includeFiles": "firebase-applet-config.json"
     }
   },
@@ -35,8 +35,8 @@
   ],
   "rewrites": [
     {
-      "source": "/api/v1/(.*)",
-      "destination": "/api/v1-public"
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=$1"
     },
     {
       "source": "/((?!api/|assets/|src/|manifest\\.webmanifest|sw\\.js|sw-notifications\\.js|workbox-.*|pwa-.*|apple-touch-icon\\.png|icon\\.svg).*)",
