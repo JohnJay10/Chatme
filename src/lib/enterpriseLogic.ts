@@ -158,8 +158,16 @@ export interface ApprovalRequest {
   updatedAt: string;
 }
 
+export const MAX_SHARED_DOC_BYTES = 5 * 1024 * 1024;
+export const SHARED_DOC_CHUNK_SIZE = 450_000;
+export const MAX_SHARED_DOC_CHUNKS = 25;
+
 export interface DocumentVersion {
+  id?: string;
   version: number;
+  fileName?: string;
+  mimeType?: string;
+  chunkCount?: number;
   uploadedByUid: string;
   uploadedByName: string;
   notes: string;
@@ -178,6 +186,7 @@ export interface SharedDocument {
   currentVersion: number;
   versions: DocumentVersion[];
   tags: string[];
+  createdByUid?: string;
   updatedAt: string;
 }
 
@@ -532,15 +541,29 @@ export function addDocumentVersion(
   sizeBytes: number,
   dataUrl?: string,
   nowIso = new Date().toISOString(),
+  extra?: {
+    id?: string;
+    fileName?: string;
+    mimeType?: string;
+    chunkCount?: number;
+  },
 ): SharedDocument {
   const nextVersion = doc.currentVersion + 1;
+  const resolvedFileName = extra?.fileName?.trim() || doc.fileName;
+  const resolvedMimeType = extra?.mimeType?.trim() || doc.mimeType;
   return {
     ...doc,
+    fileName: resolvedFileName,
+    mimeType: resolvedMimeType,
     currentVersion: nextVersion,
     updatedAt: nowIso,
     versions: [
       {
+        id: extra?.id,
         version: nextVersion,
+        fileName: resolvedFileName,
+        mimeType: resolvedMimeType,
+        chunkCount: extra?.chunkCount,
         uploadedByUid: uploaderUid,
         uploadedByName: uploaderName,
         notes: notes.trim() || `Revision v${nextVersion}`,
@@ -551,6 +574,130 @@ export function addDocumentVersion(
       ...doc.versions,
     ],
   };
+}
+
+export function canEditSharedDocument(
+  doc: Pick<SharedDocument, 'createdByUid' | 'versions'>,
+  currentUid: string,
+  currentRole?: WorkspaceRole,
+): { allowed: boolean; reason?: string } {
+  if (!currentUid) {
+    return {
+      allowed: false,
+      reason: 'Sign in to upload new versions or bump this document.',
+    };
+  }
+  if (currentRole === 'owner' || currentRole === 'admin') {
+    return { allowed: true };
+  }
+  const earliestVersion =
+    doc.versions.length > 0
+      ? [...doc.versions].sort((a, b) => a.version - b.version)[0]
+      : undefined;
+  const ownerUid = doc.createdByUid || earliestVersion?.uploadedByUid;
+  if (ownerUid && ownerUid === currentUid) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: 'Only owners, admins, or the uploader can upload new versions or bump.',
+  };
+}
+
+export type SharedDocumentPreviewKind = 'image' | 'pdf' | 'text' | 'unsupported';
+
+const TEXT_EXTENSIONS = new Set([
+  'txt',
+  'md',
+  'markdown',
+  'csv',
+  'tsv',
+  'json',
+  'log',
+  'xml',
+  'yml',
+  'yaml',
+  'ini',
+  'env',
+  'js',
+  'jsx',
+  'ts',
+  'tsx',
+  'py',
+  'css',
+  'sql',
+  'sh',
+]);
+
+const EXTENSION_MIME_MAP: Record<string, string> = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  avif: 'image/avif',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  markdown: 'text/markdown',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  json: 'application/json',
+  log: 'text/plain',
+  xml: 'application/xml',
+  yml: 'text/yaml',
+  yaml: 'text/yaml',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+function getFileExtension(fileName: string): string {
+  const dot = fileName.lastIndexOf('.');
+  if (dot < 0 || dot === fileName.length - 1) return '';
+  return fileName.slice(dot + 1).toLowerCase();
+}
+
+export function inferMimeTypeFromFileName(fileName: string, providedMime?: string): string {
+  const clean = (providedMime || '').trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const ext = getFileExtension(fileName);
+  return EXTENSION_MIME_MAP[ext] || 'application/octet-stream';
+}
+
+export function getSharedDocumentPreviewKind(
+  mimeType: string,
+  fileName: string,
+): SharedDocumentPreviewKind {
+  const mime = inferMimeTypeFromFileName(fileName, mimeType);
+  const ext = getFileExtension(fileName);
+
+  if (
+    mime === 'image/png' ||
+    mime === 'image/jpeg' ||
+    mime === 'image/gif' ||
+    mime === 'image/webp' ||
+    mime === 'image/bmp' ||
+    mime === 'image/avif'
+  ) {
+    return 'image';
+  }
+  if (mime === 'application/pdf' || ext === 'pdf') {
+    return 'pdf';
+  }
+  if (
+    (mime.startsWith('text/') && mime !== 'text/html') ||
+    mime === 'application/json' ||
+    mime === 'application/xml' ||
+    TEXT_EXTENSIONS.has(ext)
+  ) {
+    return 'text';
+  }
+  return 'unsupported';
 }
 
 export function searchSharedDocuments(

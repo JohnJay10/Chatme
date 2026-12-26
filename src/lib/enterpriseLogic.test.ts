@@ -11,6 +11,7 @@ import {
   buildWorkspaceMemberRecord,
   canDecideApproval,
   canDeleteMessageUnderCompliance,
+  canEditSharedDocument,
   canMemberAssignRole,
   canMemberManageAdmins,
   canMemberManageWorkspace,
@@ -33,7 +34,9 @@ import {
   getDueFollowUpReminders,
   getDueScheduledMessages,
   getMeetingJoinWindowStatus,
+  getSharedDocumentPreviewKind,
   getThreadReplies,
+  inferMimeTypeFromFileName,
   isAlertUnreadForUser,
   isMemberAccessActive,
   isMessageExpiredByTimer,
@@ -1123,6 +1126,116 @@ test('canDecideApproval allows strictly the assigned approver while pending (no 
   assert.match(deniedFinal.reason || '', /already approved/i);
 });
 
+test('canEditSharedDocument restricts uploads and bumps to owners, admins, or the original uploader', () => {
+  const docWithCreator = {
+    createdByUid: 'uploader_1',
+    versions: [
+      {
+        version: 2,
+        uploadedByUid: 'admin_1',
+        uploadedByName: 'Admin',
+        notes: 'Updated wording',
+        sizeBytes: 2048,
+        createdAt: '2026-12-20T10:00:00Z',
+      },
+      {
+        version: 1,
+        uploadedByUid: 'uploader_1',
+        uploadedByName: 'Uploader',
+        notes: 'Initial',
+        sizeBytes: 1024,
+        createdAt: '2026-12-19T10:00:00Z',
+      },
+    ],
+  };
 
+  assert.equal(canEditSharedDocument(docWithCreator, 'owner_1', 'owner').allowed, true);
+  assert.equal(canEditSharedDocument(docWithCreator, 'admin_2', 'admin').allowed, true);
+  assert.equal(canEditSharedDocument(docWithCreator, 'uploader_1', 'member').allowed, true);
 
+  const deniedMember = canEditSharedDocument(docWithCreator, 'member_2', 'member');
+  assert.equal(deniedMember.allowed, false);
+  assert.match(deniedMember.reason || '', /owners, admins, or the uploader/i);
+  assert.equal(canEditSharedDocument(docWithCreator, 'mod_1', 'moderator').allowed, false);
+  assert.equal(canEditSharedDocument(docWithCreator, 'guest_1', 'guest').allowed, false);
+  assert.equal(canEditSharedDocument(docWithCreator, 'admin_1', 'member').allowed, false);
 
+  // Legacy doc missing createdByUid falls back to earliest version's uploadedByUid
+  const legacyDoc = {
+    versions: [
+      {
+        version: 2,
+        uploadedByUid: 'someone_else',
+        uploadedByName: 'Other',
+        notes: 'v2',
+        sizeBytes: 512,
+        createdAt: '2026-12-21T00:00:00Z',
+      },
+      {
+        version: 1,
+        uploadedByUid: 'orig_author',
+        uploadedByName: 'Original',
+        notes: 'v1',
+        sizeBytes: 256,
+        createdAt: '2026-12-20T00:00:00Z',
+      },
+    ],
+  };
+  assert.equal(canEditSharedDocument(legacyDoc, 'orig_author', 'member').allowed, true);
+  assert.equal(canEditSharedDocument(legacyDoc, 'someone_else', 'member').allowed, false);
+});
+
+test('getSharedDocumentPreviewKind classifies safe previewable formats and avoids unsafe HTML/SVG', () => {
+  assert.equal(getSharedDocumentPreviewKind('image/png', 'diagram.png'), 'image');
+  assert.equal(getSharedDocumentPreviewKind('application/octet-stream', 'photo.JPG'), 'image');
+  assert.equal(getSharedDocumentPreviewKind('application/pdf', 'contract.pdf'), 'pdf');
+  assert.equal(getSharedDocumentPreviewKind('application/octet-stream', 'report.pdf'), 'pdf');
+  assert.equal(getSharedDocumentPreviewKind('text/plain', 'notes.txt'), 'text');
+  assert.equal(getSharedDocumentPreviewKind('application/json', 'config.json'), 'text');
+  assert.equal(getSharedDocumentPreviewKind('application/octet-stream', 'README.md'), 'text');
+  assert.equal(getSharedDocumentPreviewKind('text/html', 'page.html'), 'unsupported');
+  assert.equal(getSharedDocumentPreviewKind('image/svg+xml', 'icon.svg'), 'unsupported');
+  assert.equal(
+    getSharedDocumentPreviewKind(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'proposal.docx',
+    ),
+    'unsupported',
+  );
+  assert.equal(inferMimeTypeFromFileName('notes.csv', 'application/octet-stream'), 'text/csv');
+});
+
+test('addDocumentVersion preserves optional version metadata and updates fileName/mimeType', () => {
+  const updated = addDocumentVersion(
+    {
+      id: 'doc_1',
+      workspaceId: 'ws_1',
+      channelId: 'ch_1',
+      title: 'Staff Policy',
+      fileName: 'policy-v1.txt',
+      mimeType: 'text/plain',
+      currentVersion: 1,
+      versions: [],
+      tags: ['hr'],
+      createdByUid: 'u1',
+      updatedAt: '2026-12-20T00:00:00Z',
+    },
+    'u1',
+    'Ada',
+    'Updated PDF',
+    4096,
+    undefined,
+    '2026-12-21T00:00:00Z',
+    {
+      id: 'ver_2',
+      fileName: 'policy-v2.pdf',
+      mimeType: 'application/pdf',
+      chunkCount: 1,
+    },
+  );
+  assert.equal(updated.currentVersion, 2);
+  assert.equal(updated.fileName, 'policy-v2.pdf');
+  assert.equal(updated.mimeType, 'application/pdf');
+  assert.equal(updated.versions[0].id, 'ver_2');
+  assert.equal(updated.versions[0].chunkCount, 1);
+});

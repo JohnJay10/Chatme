@@ -568,11 +568,47 @@
         "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "channelId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileName": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "mimeType": { "type": "string", "minLength": 0, "maxLength": 120 },
         "currentVersion": { "type": "number" },
+        "tags": { "type": "array", "items": { "type": "string" } },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "channelId", "title", "currentVersion", "createdByUid", "updatedAt"]
+    },
+    "DocumentVersionRecord": {
+      "title": "DocumentVersionRecord",
+      "description": "Immutable version metadata for a shared document stored in its versions subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "number" },
+        "fileName": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "mimeType": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "sizeBytes": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uploadedByName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "documentId", "version", "fileName", "mimeType", "sizeBytes", "chunkCount", "notes", "uploadedByUid", "uploadedByName", "createdAt"]
+    },
+    "DocumentFileChunk": {
+      "title": "DocumentFileChunk",
+      "description": "Base64 data URL chunk (max 450,000 chars) belonging to a shared document version.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "number" },
+        "chunkData": { "type": "string", "minLength": 1, "maxLength": 460000 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "versionId", "index", "chunkData", "uploadedByUid", "createdAt"]
     },
     "MeetingItem": {
       "title": "MeetingItem",
@@ -1009,6 +1045,14 @@
     "/workspaces/{workspaceId}/documents/{documentId}": {
       "schema": { "$ref": "#/entities/SharedDocument" },
       "description": "Versioned shared documents per channel."
+    },
+    "/workspaces/{workspaceId}/documents/{documentId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/DocumentVersionRecord" },
+      "description": "Synced immutable version metadata records for a shared document."
+    },
+    "/workspaces/{workspaceId}/documents/{documentId}/versions/{versionId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentFileChunk" },
+      "description": "Chunked base64 file payloads for a shared document version (max 5 MB total)."
     },
     "/workspaces/{workspaceId}/meetings/{meetingId}": {
       "schema": { "$ref": "#/entities/MeetingItem" },

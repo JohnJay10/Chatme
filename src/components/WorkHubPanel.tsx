@@ -9,10 +9,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCheck2,
   FileText,
   FolderOpen,
   History,
+  Lock,
   Phone,
   Plus,
   Search,
@@ -26,10 +28,14 @@ import {
   buildMeetingIcsContent,
   buildMeetingJoinUrl,
   canDecideApproval,
+  canEditSharedDocument,
   formatMeetingCode,
   getMeetingJoinWindowStatus,
+  inferMimeTypeFromFileName,
+  MAX_SHARED_DOC_BYTES,
   searchSharedDocuments,
   type ApprovalRequest,
+  type DocumentVersion,
   type FollowUpReminder,
   type GroupCallRecord,
   type MeetingItem,
@@ -272,6 +278,7 @@ interface WorkHubPanelProps {
     notes: string;
     sizeBytes: number;
     tags: string[];
+    mimeType?: string;
     dataUrl?: string;
   }) => void;
   onUploadDocumentVersion: (
@@ -279,7 +286,13 @@ interface WorkHubPanelProps {
     notes: string,
     sizeBytes: number,
     dataUrl?: string,
+    fileInfo?: { fileName?: string; mimeType?: string },
   ) => void;
+  onPreviewDocument?: (doc: SharedDocument, version?: DocumentVersion) => void;
+  onDownloadDocument?: (doc: SharedDocument, version?: DocumentVersion) => void;
+  onExpandDocumentVersions?: (doc: SharedDocument) => void;
+  docVersionsLoadingById?: Record<string, boolean>;
+  docUploadStatus?: { docId?: string; message: string; error?: string } | null;
   onCreateMeeting: (input: {
     title: string;
     channelId: string;
@@ -329,6 +342,11 @@ export function WorkHubPanel({
   onDecideApproval,
   onAddDocument,
   onUploadDocumentVersion,
+  onPreviewDocument,
+  onDownloadDocument,
+  onExpandDocumentVersions,
+  docVersionsLoadingById = {},
+  docUploadStatus = null,
   onCreateMeeting,
   onRsvpMeeting,
   onJoinMeeting,
@@ -459,10 +477,14 @@ export function WorkHubPanel({
   const [docChannelFilter, setDocChannelFilter] = useState<string | 'ALL'>('ALL');
   const [newDocTitle, setNewDocTitle] = useState('');
   const [newDocFile, setNewDocFile] = useState('');
+  const [newDocMimeType, setNewDocMimeType] = useState('');
+  const [newDocDataUrl, setNewDocDataUrl] = useState('');
   const [newDocNotes, setNewDocNotes] = useState('');
   const [newDocSize, setNewDocSize] = useState(0);
   const [newDocChannel, setNewDocChannel] = useState(channels[0]?.id || 'general');
   const [newDocTags, setNewDocTags] = useState('');
+  const [docFormError, setDocFormError] = useState<string | null>(null);
+  const [docActionErrorById, setDocActionErrorById] = useState<Record<string, string>>({});
   const [revisionNotesById, setRevisionNotesById] = useState<Record<string, string>>({});
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
 
@@ -563,33 +585,75 @@ export function WorkHubPanel({
     }
   };
 
-  const handlePickNewDocFile = (e: ChangeEvent<HTMLInputElement>) => {
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          resolve(reader.result);
+        } else {
+          reject(new Error('Could not read file contents.'));
+        }
+      };
+      reader.onerror = () => reject(new Error('Could not read file contents.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handlePickNewDocFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setNewDocFile(file.name);
-    setNewDocSize(file.size || 0);
-    if (!newDocTitle.trim()) {
-      setNewDocTitle(file.name.replace(/\.[^.]+$/, ''));
+    setDocFormError(null);
+    if (file.size > MAX_SHARED_DOC_BYTES) {
+      setDocFormError(
+        `File is too large (${formatBytes(file.size)}). Maximum upload size is 5 MB.`,
+      );
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setNewDocFile(file.name);
+      setNewDocSize(file.size || 0);
+      setNewDocMimeType(inferMimeTypeFromFileName(file.name, file.type));
+      setNewDocDataUrl(dataUrl);
+      if (!newDocTitle.trim()) {
+        setNewDocTitle(file.name.replace(/\.[^.]+$/, ''));
+      }
+    } catch {
+      setDocFormError('Could not read the selected file. Please try another file.');
     }
   };
 
   const handleDocSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!newDocTitle.trim()) return;
+    setDocFormError(null);
+    if (newDocSize > MAX_SHARED_DOC_BYTES) {
+      setDocFormError(
+        `File is too large (${formatBytes(newDocSize)}). Maximum upload size is 5 MB.`,
+      );
+      return;
+    }
+    const resolvedFileName =
+      newDocFile.trim() || `${newDocTitle.trim().toLowerCase().replace(/\s+/g, '-')}.txt`;
+    const resolvedMimeType = inferMimeTypeFromFileName(resolvedFileName, newDocMimeType);
     onAddDocument({
       title: newDocTitle.trim(),
-      fileName: newDocFile.trim() || `${newDocTitle.trim().toLowerCase().replace(/\s+/g, '-')}.pdf`,
+      fileName: resolvedFileName,
       channelId: newDocChannel || channels[0]?.id || 'general',
       notes: newDocNotes.trim() || 'Initial upload',
-      sizeBytes: newDocSize > 0 ? newDocSize : 12_800,
+      sizeBytes: newDocSize > 0 ? newDocSize : 0,
       tags: newDocTags
         .split(',')
         .map((t) => t.trim())
         .filter(Boolean),
+      mimeType: resolvedMimeType,
+      dataUrl: newDocDataUrl || undefined,
     });
     setNewDocTitle('');
     setNewDocFile('');
+    setNewDocMimeType('');
+    setNewDocDataUrl('');
     setNewDocNotes('');
     setNewDocSize(0);
     setNewDocTags('');
@@ -599,9 +663,28 @@ export function WorkHubPanel({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const notes = revisionNotesById[docId] || `Updated ${file.name}`;
-    onUploadDocumentVersion(docId, notes, file.size || 64_000);
-    setRevisionNotesById((prev) => ({ ...prev, [docId]: '' }));
+    setDocActionErrorById((prev) => ({ ...prev, [docId]: '' }));
+    if (file.size > MAX_SHARED_DOC_BYTES) {
+      setDocActionErrorById((prev) => ({
+        ...prev,
+        [docId]: `File is too large (${formatBytes(file.size)}). Maximum upload size is 5 MB.`,
+      }));
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const notes = revisionNotesById[docId] || `Updated ${file.name}`;
+      onUploadDocumentVersion(docId, notes, file.size || 0, dataUrl, {
+        fileName: file.name,
+        mimeType: inferMimeTypeFromFileName(file.name, file.type),
+      });
+      setRevisionNotesById((prev) => ({ ...prev, [docId]: '' }));
+    } catch {
+      setDocActionErrorById((prev) => ({
+        ...prev,
+        [docId]: 'Could not read the selected file. Please try again.',
+      }));
+    }
   };
 
   const handleMeetingSubmit = (e: FormEvent) => {
@@ -1487,16 +1570,50 @@ export function WorkHubPanel({
 
             <form onSubmit={handleDocSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  <FolderOpen className="w-4 h-4 text-[#0E4DA4]" />
-                  Add Shared Document
-                </h3>
+                <div>
+                  <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <FolderOpen className="w-4 h-4 text-[#0E4DA4]" />
+                    Add Shared Document
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Files up to 5 MB sync across devices (PDF, images, text, Office docs).
+                  </p>
+                </div>
                 <label className="min-h-[32px] px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
                   Pick File
-                  <input type="file" className="hidden" onChange={handlePickNewDocFile} />
+                  <input type="file" className="hidden" onChange={(e) => void handlePickNewDocFile(e)} />
                 </label>
               </div>
+              {newDocDataUrl && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F5F8FC] border border-slate-200 px-3 py-1.5 text-xs text-slate-700">
+                  <span className="truncate">
+                    Attached: <span className="font-semibold text-slate-900">{newDocFile}</span> ({formatBytes(newDocSize)})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewDocDataUrl('');
+                      setNewDocMimeType('');
+                      setNewDocSize(0);
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+              {(docFormError || (docUploadStatus && !docUploadStatus.docId)) && (
+                <p
+                  className={`text-xs rounded-xl px-3 py-2 border ${
+                    docFormError || docUploadStatus?.error
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-[#EBF2FC] border-[#DCE8FA] text-[#0E4DA4]'
+                  }`}
+                >
+                  {docFormError || docUploadStatus?.error || docUploadStatus?.message}
+                </p>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
@@ -1565,9 +1682,19 @@ export function WorkHubPanel({
                 {filteredDocs.map((d) => {
                   const latest = d.versions[0];
                   const isExpanded = expandedDocId === d.id;
+                  const editAccess = canEditSharedDocument(d, currentUid, currentRole);
+                  const versionCountLabel =
+                    d.versions.length > 0 ? d.versions.length : d.currentVersion;
+                  const cardError =
+                    docActionErrorById[d.id] ||
+                    (docUploadStatus?.docId === d.id ? docUploadStatus.error : undefined);
+                  const cardStatus =
+                    docUploadStatus?.docId === d.id && !docUploadStatus.error
+                      ? docUploadStatus.message
+                      : undefined;
                   return (
                     <div key={d.id} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
-                      <div className="flex items-start justify-between gap-3">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
                           <div className="w-10 h-10 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] flex items-center justify-center shrink-0">
                             <FileText className="w-4 h-4" />
@@ -1575,67 +1702,149 @@ export function WorkHubPanel({
                           <div className="min-w-0">
                             <p className="text-sm font-bold text-slate-900">{d.title}</p>
                             <p className="text-xs text-slate-500 tabular-nums">
-                              {d.fileName} · v{d.currentVersion} · {formatBytes(latest?.sizeBytes)} ·{' '}
+                              {d.fileName} · v{d.currentVersion}
+                              {latest?.sizeBytes ? ` · ${formatBytes(latest.sizeBytes)}` : ''} ·{' '}
                               {channelNameById.get(d.channelId) || '#general'}
                               {d.tags.length > 0 && ` · ${d.tags.join(', ')}`}
                             </p>
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => setExpandedDocId((cur) => (cur === d.id ? null : d.id))}
-                          className="text-xs font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer tabular-nums"
-                        >
-                          <History className="w-3.5 h-3.5 inline mr-1" />
-                          {d.versions.length} versions
-                        </button>
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          {onPreviewDocument && (
+                            <button
+                              type="button"
+                              onClick={() => onPreviewDocument(d, latest)}
+                              className="min-h-[32px] px-2.5 rounded-lg bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              Preview
+                            </button>
+                          )}
+                          {onDownloadDocument && (
+                            <button
+                              type="button"
+                              onClick={() => onDownloadDocument(d, latest)}
+                              className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOpen = !isExpanded;
+                              setExpandedDocId(nextOpen ? d.id : null);
+                              if (nextOpen) onExpandDocumentVersions?.(d);
+                            }}
+                            className="text-xs font-semibold text-[#0E4DA4] hover:underline shrink-0 cursor-pointer tabular-nums px-1"
+                          >
+                            <History className="w-3.5 h-3.5 inline mr-1" />
+                            {versionCountLabel} {versionCountLabel === 1 ? 'version' : 'versions'}
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <input
-                          type="text"
-                          aria-label={`Revision notes for ${d.title}`}
-                          value={revisionNotesById[d.id] || ''}
-                          onChange={(e) =>
-                            setRevisionNotesById((prev) => ({ ...prev, [d.id]: e.target.value }))
-                          }
-                          placeholder="Revision notes for next version..."
-                          className="flex-1 min-w-[180px] h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
-                        />
-                        <label className="min-h-[36px] px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer">
-                          <Upload className="w-3.5 h-3.5" />
-                          Upload v{d.currentVersion + 1} File
+                      {editAccess.allowed ? (
+                        <div className="flex items-center gap-2 flex-wrap">
                           <input
-                            type="file"
-                            className="hidden"
-                            onChange={(e) => void handleVersionFilePick(d.id, e)}
+                            type="text"
+                            aria-label={`Revision notes for ${d.title}`}
+                            value={revisionNotesById[d.id] || ''}
+                            onChange={(e) =>
+                              setRevisionNotesById((prev) => ({ ...prev, [d.id]: e.target.value }))
+                            }
+                            placeholder="Revision notes for next version..."
+                            className="flex-1 min-w-[180px] h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
                           />
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onUploadDocumentVersion(
-                              d.id,
-                              revisionNotesById[d.id] || `Published v${d.currentVersion + 1}`,
-                              (latest?.sizeBytes || 120_000) + 12_400,
-                            );
-                            setRevisionNotesById((prev) => ({ ...prev, [d.id]: '' }));
-                          }}
-                          className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                          <label className="min-h-[36px] px-3 rounded-xl bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold hover:bg-[#DCE8FA] inline-flex items-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            Upload v{d.currentVersion + 1} File
+                            <input
+                              type="file"
+                              className="hidden"
+                              onChange={(e) => void handleVersionFilePick(d.id, e)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDocActionErrorById((prev) => ({ ...prev, [d.id]: '' }));
+                              onUploadDocumentVersion(
+                                d.id,
+                                revisionNotesById[d.id] || `Published v${d.currentVersion + 1}`,
+                                latest?.sizeBytes || 0,
+                              );
+                              setRevisionNotesById((prev) => ({ ...prev, [d.id]: '' }));
+                            }}
+                            className="min-h-[36px] px-3 rounded-xl bg-[#0E4DA4] text-white text-xs font-semibold hover:bg-[#093575] cursor-pointer"
+                          >
+                            Bump v{d.currentVersion + 1}
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                          <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>{editAccess.reason}</span>
+                        </p>
+                      )}
+
+                      {(cardError || cardStatus) && (
+                        <p
+                          className={`text-xs rounded-xl px-3 py-1.5 border ${
+                            cardError
+                              ? 'bg-rose-50 border-rose-200 text-rose-700'
+                              : 'bg-[#EBF2FC] border-[#DCE8FA] text-[#0E4DA4]'
+                          }`}
                         >
-                          Bump v{d.currentVersion + 1}
-                        </button>
-                      </div>
+                          {cardError || cardStatus}
+                        </p>
+                      )}
 
                       {isExpanded && (
-                        <div className="rounded-xl bg-[#F5F8FC] border border-slate-200 p-3 space-y-1.5">
-                          {d.versions.map((ver) => (
-                            <p key={ver.version} className="text-xs text-slate-700 tabular-nums">
-                              <span className="font-bold text-slate-900">v{ver.version}</span> ·{' '}
-                              {ver.uploadedByName} · {formatBytes(ver.sizeBytes)} · {ver.notes}
-                            </p>
-                          ))}
+                        <div className="rounded-xl bg-[#F5F8FC] border border-slate-200 p-3 space-y-2">
+                          {docVersionsLoadingById[d.id] ? (
+                            <p className="text-xs text-slate-500">Loading version history…</p>
+                          ) : d.versions.length === 0 ? (
+                            <p className="text-xs text-slate-500">No version history loaded yet.</p>
+                          ) : (
+                            d.versions.map((ver) => (
+                              <div
+                                key={ver.id || ver.version}
+                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-700 border-b border-slate-200/70 last:border-b-0 pb-2 last:pb-0"
+                              >
+                                <p className="tabular-nums min-w-0">
+                                  <span className="font-bold text-slate-900">v{ver.version}</span>
+                                  {ver.fileName ? ` · ${ver.fileName}` : ''} · {ver.uploadedByName}
+                                  {ver.sizeBytes ? ` · ${formatBytes(ver.sizeBytes)}` : ''} ·{' '}
+                                  {ver.notes}
+                                </p>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {onPreviewDocument && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onPreviewDocument(d, ver)}
+                                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[#0E4DA4] font-semibold hover:bg-[#EBF2FC] inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      Preview
+                                    </button>
+                                  )}
+                                  {onDownloadDocument && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDownloadDocument(d, ver)}
+                                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      Download
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))
+                          )}
                         </div>
                       )}
                     </div>

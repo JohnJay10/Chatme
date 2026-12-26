@@ -807,6 +807,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDocumentVersion(data, documentId, versionId) {
+      return data.keys().hasAll(['id', 'documentId', 'version', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'notes', 'uploadedByUid', 'uploadedByName', 'createdAt'])
+        && data.keys().hasOnly(['id', 'documentId', 'version', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'notes', 'uploadedByUid', 'uploadedByName', 'createdAt'])
+        && data.id == versionId
+        && data.documentId == documentId
+        && data.version is int && data.version >= 1 && data.version <= 500
+        && data.fileName is string && data.fileName.size() <= 200
+        && data.mimeType is string && data.mimeType.size() <= 120
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5242880
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 25
+        && data.notes is string && data.notes.size() <= 500
+        && isValidId(data.uploadedByUid)
+        && data.uploadedByName is string && data.uploadedByName.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDocumentChunk(data, versionId, chunkId) {
+      return data.keys().hasAll(['id', 'versionId', 'index', 'chunkData', 'uploadedByUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'versionId', 'index', 'chunkData', 'uploadedByUid', 'createdAt'])
+        && data.id == chunkId
+        && data.versionId == versionId
+        && data.index is int && data.index >= 0 && data.index < 25
+        && data.chunkData is string && data.chunkData.size() >= 1 && data.chunkData.size() <= 460000
+        && isValidId(data.uploadedByUid)
+        && data.createdAt is timestamp;
+    }
+
     function isValidMeetingItem(data, workspaceId, meetingId) {
       return data.keys().hasAll(['id', 'workspaceId', 'channelId', 'title', 'organizerUid', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['id', 'workspaceId', 'channelId', 'title', 'agenda', 'startIso', 'endIso', 'organizerUid', 'organizerName', 'rsvps', 'notes', 'actionItems', 'postedSummaryToChannel', 'createdAt', 'updatedAt'])
@@ -2097,6 +2124,7 @@ service cloud.firestore {
           && isValidId(documentId)
           && isValidSharedDocument(incoming(), workspaceId, documentId)
           && isWorkspaceActiveMember(workspaceId)
+          && (isWorkspaceAdmin(workspaceId) || existing().createdByUid == request.auth.uid)
           && incoming().id == existing().id
           && incoming().workspaceId == existing().workspaceId
           && incoming().createdByUid == existing().createdByUid
@@ -2107,6 +2135,42 @@ service cloud.firestore {
           && isValidId(documentId)
           && !isWorkspaceLegalHold(workspaceId)
           && isWorkspaceAdmin(workspaceId);
+
+        match /versions/{versionId} {
+          allow get, list: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(documentId)
+            && isWorkspaceActiveMember(workspaceId);
+          allow create: if isVerifiedUser()
+            && isValidId(workspaceId)
+            && isValidId(documentId)
+            && isValidId(versionId)
+            && isValidDocumentVersion(incoming(), documentId, versionId)
+            && isWorkspaceActiveMember(workspaceId)
+            && (isWorkspaceAdmin(workspaceId) || getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/documents/$(documentId)).data.createdByUid == request.auth.uid)
+            && incoming().uploadedByUid == request.auth.uid
+            && incoming().createdAt == request.time;
+          allow update, delete: if false;
+
+          match /chunks/{chunkId} {
+            allow get, list: if isVerifiedUser()
+              && isValidId(workspaceId)
+              && isValidId(documentId)
+              && isValidId(versionId)
+              && isWorkspaceActiveMember(workspaceId);
+            allow create: if isVerifiedUser()
+              && isValidId(workspaceId)
+              && isValidId(documentId)
+              && isValidId(versionId)
+              && isValidId(chunkId)
+              && isValidDocumentChunk(incoming(), versionId, chunkId)
+              && isWorkspaceActiveMember(workspaceId)
+              && (isWorkspaceAdmin(workspaceId) || getAfter(/databases/$(database)/documents/workspaces/$(workspaceId)/documents/$(documentId)).data.createdByUid == request.auth.uid)
+              && incoming().uploadedByUid == request.auth.uid
+              && incoming().createdAt == request.time;
+            allow update, delete: if false;
+          }
+        }
       }
 
       match /meetings/{meetingId} {

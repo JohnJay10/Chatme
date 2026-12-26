@@ -61,6 +61,10 @@ import { TeamNotificationsBell } from './components/TeamNotificationsBell';
 import { PricingUpgradeModal } from './components/PricingUpgradeModal';
 import { CreatePromiseSheet, ReschedulePromiseSheet, type PersonOption } from './components/PromiseSheets';
 import { ProofToCloseSheet } from './components/ProofToCloseSheet';
+import {
+  DocumentPreviewModal,
+  triggerDataUrlDownload,
+} from './components/DocumentPreviewModal';
 import { CreateDecisionSheet, ViewDecisionSheet } from './components/DecisionReceiptSheet';
 import {
   canFinalizeDecision,
@@ -126,6 +130,8 @@ import {
   makeClientId,
   makeDirectConversationId,
   normalizeEmail,
+  reassemblePayloadChunks,
+  splitPayloadIntoChunks,
   toggleReactionMap,
   upsertChatMessage,
   type CallSession,
@@ -154,6 +160,7 @@ import {
   buildWorkspaceMemberRecord,
   canDecideApproval,
   canDeleteMessageUnderCompliance,
+  canEditSharedDocument,
   canMemberAssignRole,
   canMemberManageAdmins,
   canMemberPostInChannel,
@@ -169,11 +176,15 @@ import {
   getMeetingJoinWindowStatus,
   getThreadReplies,
   hubTabForAlertKind,
+  inferMimeTypeFromFileName,
   isAlertUnreadForUser,
   isMemberAccessActive,
   isTeamLiveEventMessage,
+  MAX_SHARED_DOC_BYTES,
+  MAX_SHARED_DOC_CHUNKS,
   parseSlashCommand,
   parseTeamLiveEvent,
+  SHARED_DOC_CHUNK_SIZE,
   toggleMemberInTeam,
   toggleTeamPollVote,
   upsertById,
@@ -183,6 +194,7 @@ import {
   type ChannelKind,
   type ChannelMessage,
   type DeviceSession,
+  type DocumentVersion,
   type ExternalToolProvider,
   type FocusModeSettings,
   type GroupCallRecord,
@@ -476,6 +488,20 @@ function ChatMeWorkspace() {
     loading: false,
     error: null,
   });
+  const docDataCacheRef = useRef<Map<string, string>>(new Map());
+  const [docVersionsLoadingById, setDocVersionsLoadingById] = useState<Record<string, boolean>>({});
+  const [docUploadStatus, setDocUploadStatus] = useState<{
+    docId?: string;
+    message: string;
+    error?: string;
+  } | null>(null);
+  const [docPreviewState, setDocPreviewState] = useState<{
+    doc: SharedDocument;
+    version: DocumentVersion | null;
+    dataUrl: string | null;
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
   const [decisionDraftModal, setDecisionDraftModal] = useState<{
     channelId: string;
     channelName: string;
@@ -1201,6 +1227,251 @@ function ChatMeWorkspace() {
 
     return () => unsubscribe();
   }, [proofSheetTaskId, proofSheetWorkspaceId, isDemoMode, fbUser]);
+
+  const fetchDocumentVersionsFromFirestore = useCallback(
+    async (sharedDoc: SharedDocument): Promise<DocumentVersion[]> => {
+      if (
+        isDemoMode ||
+        !fbUser ||
+        !fbUser.emailVerified ||
+        !sharedDoc.workspaceId ||
+        sharedDoc.workspaceId === 'personal'
+      ) {
+        return sharedDoc.versions;
+      }
+      setDocVersionsLoadingById((prev) => ({ ...prev, [sharedDoc.id]: true }));
+      try {
+        const snap = await getDocs(
+          query(
+            collection(db, 'workspaces', sharedDoc.workspaceId, 'documents', sharedDoc.id, 'versions'),
+            limit(50),
+          ),
+        );
+        const remoteVersions: DocumentVersion[] = snap.docs
+          .map((vDoc) => {
+            const vd = vDoc.data();
+            const verNum = typeof vd.version === 'number' ? vd.version : 1;
+            const cacheKey = `${sharedDoc.id}:${vDoc.id}`;
+            const cachedDataUrl =
+              docDataCacheRef.current.get(cacheKey) ||
+              docDataCacheRef.current.get(`${sharedDoc.id}:v${verNum}`);
+            return {
+              id: vDoc.id,
+              version: verNum,
+              fileName: typeof vd.fileName === 'string' && vd.fileName ? vd.fileName : sharedDoc.fileName,
+              mimeType:
+                typeof vd.mimeType === 'string' && vd.mimeType
+                  ? vd.mimeType
+                  : sharedDoc.mimeType,
+              chunkCount: typeof vd.chunkCount === 'number' ? vd.chunkCount : 0,
+              uploadedByUid: String(vd.uploadedByUid || ''),
+              uploadedByName: String(vd.uploadedByName || 'Member'),
+              notes: String(vd.notes || ''),
+              sizeBytes: typeof vd.sizeBytes === 'number' ? vd.sizeBytes : 0,
+              dataUrl: cachedDataUrl,
+              createdAt: tsToIso(vd.createdAt),
+            };
+          })
+          .sort((a, b) => b.version - a.version);
+
+        setEnterprise((prev) => ({
+          ...prev,
+          documents: prev.documents.map((d) => {
+            if (d.id !== sharedDoc.id) return d;
+            const localByVersion = new Map(d.versions.map((v) => [v.version, v]));
+            const merged = remoteVersions.map((rv) => {
+              const localV = localByVersion.get(rv.version);
+              return localV?.dataUrl && !rv.dataUrl ? { ...rv, dataUrl: localV.dataUrl } : rv;
+            });
+            return {
+              ...d,
+              versions: merged.length > 0 ? merged : d.versions,
+            };
+          }),
+        }));
+        return remoteVersions.length > 0 ? remoteVersions : sharedDoc.versions;
+      } catch (err) {
+        console.error('[DocsLibrary] Failed loading document versions:', err);
+        setComplianceBanner('Could not load version history from the workspace. Please try again.');
+        return sharedDoc.versions;
+      } finally {
+        setDocVersionsLoadingById((prev) => ({ ...prev, [sharedDoc.id]: false }));
+      }
+    },
+    [fbUser, isDemoMode],
+  );
+
+  const resolveVersionDataUrl = useCallback(
+    async (
+      sharedDoc: SharedDocument,
+      requestedVersion?: DocumentVersion | null,
+    ): Promise<{ version: DocumentVersion | null; dataUrl: string | null; error?: string }> => {
+      let versions = sharedDoc.versions;
+      if (
+        (!requestedVersion || (!requestedVersion.id && !requestedVersion.dataUrl)) &&
+        !isDemoMode &&
+        fbUser &&
+        fbUser.emailVerified &&
+        sharedDoc.workspaceId &&
+        sharedDoc.workspaceId !== 'personal'
+      ) {
+        versions = await fetchDocumentVersionsFromFirestore(sharedDoc);
+      }
+
+      const pickTarget = (): DocumentVersion | null => {
+        if (requestedVersion) {
+          const matched = versions.find(
+            (v) =>
+              (requestedVersion.id && v.id === requestedVersion.id) ||
+              v.version === requestedVersion.version,
+          );
+          if (matched) return matched;
+          return requestedVersion;
+        }
+        return versions[0] || null;
+      };
+
+      const target = pickTarget();
+      if (!target) return { version: null, dataUrl: null };
+
+      const directHit =
+        target.dataUrl ||
+        (target.id ? docDataCacheRef.current.get(`${sharedDoc.id}:${target.id}`) : undefined) ||
+        docDataCacheRef.current.get(`${sharedDoc.id}:v${target.version}`);
+      if (directHit) {
+        return { version: target, dataUrl: directHit };
+      }
+
+      // If this version is a metadata-only bump (chunkCount === 0), fall back to the newest older version with file bytes.
+      const fetchCandidate =
+        (target.chunkCount ?? 0) === 0
+          ? versions.find((v) => v.version <= target.version && ((v.chunkCount ?? 0) > 0 || Boolean(v.dataUrl))) ||
+            target
+          : target;
+
+      const fallbackHit =
+        fetchCandidate.dataUrl ||
+        (fetchCandidate.id
+          ? docDataCacheRef.current.get(`${sharedDoc.id}:${fetchCandidate.id}`)
+          : undefined) ||
+        docDataCacheRef.current.get(`${sharedDoc.id}:v${fetchCandidate.version}`);
+      if (fallbackHit) {
+        return { version: fetchCandidate, dataUrl: fallbackHit };
+      }
+
+      if (
+        isDemoMode ||
+        !fbUser ||
+        !fbUser.emailVerified ||
+        !sharedDoc.workspaceId ||
+        sharedDoc.workspaceId === 'personal' ||
+        !fetchCandidate.id ||
+        (fetchCandidate.chunkCount ?? 0) === 0
+      ) {
+        return { version: target, dataUrl: null };
+      }
+
+      try {
+        const chunkSnap = await getDocs(
+          query(
+            collection(
+              db,
+              'workspaces',
+              sharedDoc.workspaceId,
+              'documents',
+              sharedDoc.id,
+              'versions',
+              fetchCandidate.id,
+              'chunks',
+            ),
+            limit(MAX_SHARED_DOC_CHUNKS),
+          ),
+        );
+        const chunks = chunkSnap.docs.map((cDoc) => {
+          const cd = cDoc.data();
+          return {
+            index: typeof cd.index === 'number' ? cd.index : 0,
+            chunkData: String(cd.chunkData || ''),
+          };
+        });
+        if (chunks.length === 0) {
+          return { version: fetchCandidate, dataUrl: null };
+        }
+        const assembled = reassemblePayloadChunks(chunks);
+        docDataCacheRef.current.set(`${sharedDoc.id}:${fetchCandidate.id}`, assembled);
+        docDataCacheRef.current.set(`${sharedDoc.id}:v${fetchCandidate.version}`, assembled);
+        return { version: fetchCandidate, dataUrl: assembled };
+      } catch (err) {
+        console.error('[DocsLibrary] Failed loading document chunks:', err);
+        return {
+          version: fetchCandidate,
+          dataUrl: null,
+          error: 'Could not download file contents from the workspace. Check your connection or permissions.',
+        };
+      }
+    },
+    [fbUser, fetchDocumentVersionsFromFirestore, isDemoMode],
+  );
+
+  const handlePreviewSharedDocument = useCallback(
+    async (sharedDoc: SharedDocument, version?: DocumentVersion) => {
+      setDocPreviewState({
+        doc: sharedDoc,
+        version: version || sharedDoc.versions[0] || null,
+        dataUrl: null,
+        loading: true,
+        error: null,
+      });
+      const result = await resolveVersionDataUrl(sharedDoc, version);
+      setDocPreviewState((prev) =>
+        prev && prev.doc.id === sharedDoc.id
+          ? {
+              doc: sharedDoc,
+              version: result.version,
+              dataUrl: result.dataUrl,
+              loading: false,
+              error: result.error || null,
+            }
+          : prev,
+      );
+    },
+    [resolveVersionDataUrl],
+  );
+
+  const handleDownloadSharedDocument = useCallback(
+    async (sharedDoc: SharedDocument, version?: DocumentVersion) => {
+      setDocUploadStatus({ docId: sharedDoc.id, message: 'Preparing download…' });
+      const result = await resolveVersionDataUrl(sharedDoc, version);
+      if (result.error) {
+        setDocUploadStatus({ docId: sharedDoc.id, message: '', error: result.error });
+        return;
+      }
+      if (!result.dataUrl) {
+        setDocUploadStatus({
+          docId: sharedDoc.id,
+          message: '',
+          error: 'No file is attached to this version (metadata-only entry).',
+        });
+        return;
+      }
+      const dlFileName = result.version?.fileName || sharedDoc.fileName || sharedDoc.title;
+      const dlMime = inferMimeTypeFromFileName(
+        dlFileName,
+        result.version?.mimeType || sharedDoc.mimeType,
+      );
+      const ok = triggerDataUrlDownload(result.dataUrl, dlFileName, dlMime);
+      setDocUploadStatus(
+        ok
+          ? null
+          : {
+              docId: sharedDoc.id,
+              message: '',
+              error: 'Could not prepare this file for download.',
+            },
+      );
+    },
+    [resolveVersionDataUrl],
+  );
 
   // Hydrate & persist Phase 2 Business Workflows per user/mode locally (additive)
   const phase2StorageKey = userProfile
@@ -2038,6 +2309,8 @@ function ChatMeWorkspace() {
             currentVersion: typeof dd.currentVersion === 'number' ? dd.currentVersion : 1,
             versions: [],
             tags: Array.isArray(dd.tags) ? (dd.tags as string[]) : [],
+            createdByUid:
+              typeof dd.createdByUid === 'string' && dd.createdByUid ? dd.createdByUid : undefined,
             updatedAt: toIso(dd.updatedAt),
           };
         });
@@ -9380,9 +9653,34 @@ function ChatMeWorkspace() {
             appendAuditLog(`approval.${decision}`, target.subject, comment || 'Recorded in audit trail');
           }}
           onAddDocument={(input) => {
+            if (input.sizeBytes > MAX_SHARED_DOC_BYTES) {
+              setDocUploadStatus({
+                message: '',
+                error: 'File is too large. Maximum upload size is 5 MB.',
+              });
+              return;
+            }
             const nowIso = new Date().toISOString();
             const docId = makeClientId('doc');
+            const verId = makeClientId('ver');
             const targetWsId = enterprise.workspace?.id || 'personal';
+            const resolvedMimeType = inferMimeTypeFromFileName(input.fileName, input.mimeType);
+            const chunks = input.dataUrl
+              ? splitPayloadIntoChunks(input.dataUrl, SHARED_DOC_CHUNK_SIZE)
+              : [];
+            if (chunks.length > MAX_SHARED_DOC_CHUNKS) {
+              setDocUploadStatus({
+                message: '',
+                error: 'File exceeds the maximum synced chunk limit (5 MB).',
+              });
+              return;
+            }
+            if (input.dataUrl) {
+              docDataCacheRef.current.set(`${docId}:${verId}`, input.dataUrl);
+              docDataCacheRef.current.set(`${docId}:v1`, input.dataUrl);
+            }
+            setDocUploadStatus(null);
+
             setEnterprise((prev) => ({
               ...prev,
               documents: [
@@ -9392,13 +9690,18 @@ function ChatMeWorkspace() {
                   channelId: input.channelId,
                   title: input.title,
                   fileName: input.fileName,
-                  mimeType: 'application/octet-stream',
+                  mimeType: resolvedMimeType,
                   currentVersion: 1,
                   tags: input.tags,
+                  createdByUid: userProfile.uid,
                   updatedAt: nowIso,
                   versions: [
                     {
+                      id: verId,
                       version: 1,
+                      fileName: input.fileName,
+                      mimeType: resolvedMimeType,
+                      chunkCount: chunks.length,
                       uploadedByUid: userProfile.uid,
                       uploadedByName: userProfile.displayName,
                       notes: input.notes,
@@ -9414,27 +9717,146 @@ function ChatMeWorkspace() {
             appendAuditLog('document.uploaded', input.fileName, `v1 uploaded to library`);
 
             if (!isDemoMode && fbUser && fbUser.emailVerified && targetWsId !== 'personal' && input.channelId) {
-              void setDoc(doc(db, 'workspaces', targetWsId, 'documents', docId), {
-                id: docId,
-                workspaceId: targetWsId,
-                channelId: input.channelId,
-                title: input.title.slice(0, 160),
-                fileName: input.fileName.slice(0, 200),
-                mimeType: 'application/octet-stream',
-                currentVersion: 1,
-                tags: input.tags.slice(0, 10),
-                createdByUid: fbUser.uid,
-                updatedAt: serverTimestamp(),
-              }).catch(() => undefined);
+              void (async () => {
+                try {
+                  setDocUploadStatus({
+                    docId,
+                    message:
+                      chunks.length > 0
+                        ? `Uploading ${input.fileName} (0/${chunks.length})…`
+                        : 'Saving document to workspace…',
+                  });
+                  await setDoc(doc(db, 'workspaces', targetWsId, 'documents', docId), {
+                    id: docId,
+                    workspaceId: targetWsId,
+                    channelId: input.channelId,
+                    title: input.title.slice(0, 160),
+                    fileName: input.fileName.slice(0, 200),
+                    mimeType: resolvedMimeType.slice(0, 120),
+                    currentVersion: 1,
+                    tags: input.tags.slice(0, 10),
+                    createdByUid: fbUser.uid,
+                    updatedAt: serverTimestamp(),
+                  });
+                  await setDoc(
+                    doc(db, 'workspaces', targetWsId, 'documents', docId, 'versions', verId),
+                    {
+                      id: verId,
+                      documentId: docId,
+                      version: 1,
+                      fileName: input.fileName.slice(0, 200),
+                      mimeType: resolvedMimeType.slice(0, 120),
+                      sizeBytes: Math.min(Math.max(0, Math.round(input.sizeBytes)), MAX_SHARED_DOC_BYTES),
+                      chunkCount: chunks.length,
+                      notes: input.notes.slice(0, 500),
+                      uploadedByUid: fbUser.uid,
+                      uploadedByName: userProfile.displayName.slice(0, 80),
+                      createdAt: serverTimestamp(),
+                    },
+                  );
+                  for (let i = 0; i < chunks.length; i += 1) {
+                    const chunkId = `chunk_${i}`;
+                    await setDoc(
+                      doc(
+                        db,
+                        'workspaces',
+                        targetWsId,
+                        'documents',
+                        docId,
+                        'versions',
+                        verId,
+                        'chunks',
+                        chunkId,
+                      ),
+                      {
+                        id: chunkId,
+                        versionId: verId,
+                        index: i,
+                        chunkData: chunks[i],
+                        uploadedByUid: fbUser.uid,
+                        createdAt: serverTimestamp(),
+                      },
+                    );
+                    setDocUploadStatus({
+                      docId,
+                      message: `Uploading ${input.fileName} (${i + 1}/${chunks.length})…`,
+                    });
+                  }
+                  setDocUploadStatus(null);
+                } catch (err) {
+                  console.error('[DocsLibrary] Failed uploading shared document:', err);
+                  const msg = 'Could not sync document to the workspace. Check your connection or permissions.';
+                  setDocUploadStatus({ docId, message: '', error: msg });
+                  setComplianceBanner(msg);
+                }
+              })();
             }
           }}
-          onUploadDocumentVersion={(docId, notes, sizeBytes, dataUrl) => {
+          onUploadDocumentVersion={(docId, notes, sizeBytes, dataUrl, fileInfo) => {
             const existing = enterprise.documents.find((d) => d.id === docId);
+            if (!existing) return;
+            const currentRole =
+              enterprise.members.find((m) => m.uid === userProfile.uid)?.role || 'owner';
+            const editAccess = canEditSharedDocument(existing, userProfile.uid, currentRole);
+            if (!editAccess.allowed) {
+              const reason =
+                editAccess.reason ||
+                'Only owners, admins, or the uploader can upload new versions or bump.';
+              setDocUploadStatus({ docId, message: '', error: reason });
+              setComplianceBanner(reason);
+              return;
+            }
+            if (sizeBytes > MAX_SHARED_DOC_BYTES) {
+              setDocUploadStatus({
+                docId,
+                message: '',
+                error: 'File is too large. Maximum upload size is 5 MB.',
+              });
+              return;
+            }
+            const nextVersion = existing.currentVersion + 1;
+            const verId = makeClientId('ver');
+            const resolvedFileName = fileInfo?.fileName?.trim() || existing.fileName;
+            const resolvedMimeType = inferMimeTypeFromFileName(
+              resolvedFileName,
+              fileInfo?.mimeType || existing.mimeType,
+            );
+            const chunks = dataUrl
+              ? splitPayloadIntoChunks(dataUrl, SHARED_DOC_CHUNK_SIZE)
+              : [];
+            if (chunks.length > MAX_SHARED_DOC_CHUNKS) {
+              setDocUploadStatus({
+                docId,
+                message: '',
+                error: 'File exceeds the maximum synced chunk limit (5 MB).',
+              });
+              return;
+            }
+            if (dataUrl) {
+              docDataCacheRef.current.set(`${docId}:${verId}`, dataUrl);
+              docDataCacheRef.current.set(`${docId}:v${nextVersion}`, dataUrl);
+            }
+            setDocUploadStatus(null);
+
             setEnterprise((prev) => ({
               ...prev,
               documents: prev.documents.map((d) =>
                 d.id === docId
-                  ? addDocumentVersion(d, userProfile.uid, userProfile.displayName, notes, sizeBytes, dataUrl)
+                  ? addDocumentVersion(
+                      d,
+                      userProfile.uid,
+                      userProfile.displayName,
+                      notes,
+                      sizeBytes,
+                      dataUrl,
+                      new Date().toISOString(),
+                      {
+                        id: verId,
+                        fileName: resolvedFileName,
+                        mimeType: resolvedMimeType,
+                        chunkCount: chunks.length,
+                      },
+                    )
                   : d,
               ),
             }));
@@ -9442,22 +9864,103 @@ function ChatMeWorkspace() {
               !isDemoMode &&
               fbUser &&
               fbUser.emailVerified &&
-              existing?.workspaceId &&
+              existing.workspaceId &&
               existing.workspaceId !== 'personal'
             ) {
-              void updateDoc(doc(db, 'workspaces', existing.workspaceId, 'documents', docId), {
-                currentVersion: existing.currentVersion + 1,
-                updatedAt: serverTimestamp(),
-              }).catch(() => undefined);
+              void (async () => {
+                try {
+                  setDocUploadStatus({
+                    docId,
+                    message:
+                      chunks.length > 0
+                        ? `Uploading v${nextVersion} (0/${chunks.length})…`
+                        : `Saving v${nextVersion}…`,
+                  });
+                  await updateDoc(doc(db, 'workspaces', existing.workspaceId, 'documents', docId), {
+                    fileName: resolvedFileName.slice(0, 200),
+                    mimeType: resolvedMimeType.slice(0, 120),
+                    currentVersion: nextVersion,
+                    updatedAt: serverTimestamp(),
+                  });
+                  await setDoc(
+                    doc(
+                      db,
+                      'workspaces',
+                      existing.workspaceId,
+                      'documents',
+                      docId,
+                      'versions',
+                      verId,
+                    ),
+                    {
+                      id: verId,
+                      documentId: docId,
+                      version: nextVersion,
+                      fileName: resolvedFileName.slice(0, 200),
+                      mimeType: resolvedMimeType.slice(0, 120),
+                      sizeBytes: Math.min(Math.max(0, Math.round(sizeBytes)), MAX_SHARED_DOC_BYTES),
+                      chunkCount: chunks.length,
+                      notes: (notes || `Revision v${nextVersion}`).slice(0, 500),
+                      uploadedByUid: fbUser.uid,
+                      uploadedByName: userProfile.displayName.slice(0, 80),
+                      createdAt: serverTimestamp(),
+                    },
+                  );
+                  for (let i = 0; i < chunks.length; i += 1) {
+                    const chunkId = `chunk_${i}`;
+                    await setDoc(
+                      doc(
+                        db,
+                        'workspaces',
+                        existing.workspaceId,
+                        'documents',
+                        docId,
+                        'versions',
+                        verId,
+                        'chunks',
+                        chunkId,
+                      ),
+                      {
+                        id: chunkId,
+                        versionId: verId,
+                        index: i,
+                        chunkData: chunks[i],
+                        uploadedByUid: fbUser.uid,
+                        createdAt: serverTimestamp(),
+                      },
+                    );
+                    setDocUploadStatus({
+                      docId,
+                      message: `Uploading v${nextVersion} (${i + 1}/${chunks.length})…`,
+                    });
+                  }
+                  setDocUploadStatus(null);
+                } catch (err) {
+                  console.error('[DocsLibrary] Failed uploading document version:', err);
+                  const msg =
+                    'Could not sync new version. Only owners, admins, or the uploader can update this document.';
+                  setDocUploadStatus({ docId, message: '', error: msg });
+                  setComplianceBanner(msg);
+                }
+              })();
             }
-            if (existing) {
-              appendAuditLog(
-                'document.version.uploaded',
-                `${existing.fileName} (v${existing.currentVersion + 1})`,
-                notes || 'New version uploaded',
-              );
-            }
+            appendAuditLog(
+              'document.version.uploaded',
+              `${resolvedFileName} (v${nextVersion})`,
+              notes || 'New version uploaded',
+            );
           }}
+          onPreviewDocument={(sharedDoc, ver) => {
+            void handlePreviewSharedDocument(sharedDoc, ver);
+          }}
+          onDownloadDocument={(sharedDoc, ver) => {
+            void handleDownloadSharedDocument(sharedDoc, ver);
+          }}
+          onExpandDocumentVersions={(sharedDoc) => {
+            void fetchDocumentVersionsFromFirestore(sharedDoc);
+          }}
+          docVersionsLoadingById={docVersionsLoadingById}
+          docUploadStatus={docUploadStatus}
           onCreateMeeting={(input) => {
             const nowIso = new Date().toISOString();
             const meetId = makeClientId('meet');
@@ -11386,6 +11889,29 @@ function ChatMeWorkspace() {
                   }
                   return { ok: true };
                 }}
+              />
+            )}
+
+            {docPreviewState && (
+              <DocumentPreviewModal
+                document={docPreviewState.doc}
+                version={docPreviewState.version}
+                dataUrl={docPreviewState.dataUrl}
+                loading={docPreviewState.loading}
+                error={docPreviewState.error}
+                onDownload={() => {
+                  if (!docPreviewState.dataUrl) return;
+                  const dlName =
+                    docPreviewState.version?.fileName ||
+                    docPreviewState.doc.fileName ||
+                    docPreviewState.doc.title;
+                  const dlMime = inferMimeTypeFromFileName(
+                    dlName,
+                    docPreviewState.version?.mimeType || docPreviewState.doc.mimeType,
+                  );
+                  triggerDataUrlDownload(docPreviewState.dataUrl, dlName, dlMime);
+                }}
+                onClose={() => setDocPreviewState(null)}
               />
             )}
 
