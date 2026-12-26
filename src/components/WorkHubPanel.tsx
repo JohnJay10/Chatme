@@ -1095,7 +1095,10 @@ export function WorkHubPanel({
                     onChange={(e) => setTaskProofRequired(e.target.checked)}
                     className="w-4 h-4 accent-[#0E4DA4]"
                   />
-                  Require proof to close
+                  <span>
+                    Require proof to close
+                    <span className="hidden sm:inline text-slate-400"> (assignee submits evidence for your review)</span>
+                  </span>
                 </label>
                 <button
                   type="submit"
@@ -1127,14 +1130,31 @@ export function WorkHubPanel({
                         {task.assigneeName} · Due {task.dueDate} · Priority:{' '}
                         <span className="capitalize font-semibold text-slate-700">{task.priority}</span>
                         {task.channelId && ` · ${channelNameById.get(task.channelId) || '#channel'}`}
-                        {task.proofRequired && (
-                          <span className="text-[#0E4DA4] font-semibold">
-                            {' · '}Proof: {task.proofStatus || 'none'}
-                            {(proofSubmissionsByTaskId[task.id]?.length || 0) > 0
-                              ? ` (${proofSubmissionsByTaskId[task.id].length})`
-                              : ''}
-                          </span>
-                        )}
+                        {task.proofRequired && (() => {
+                          const count = proofSubmissionsByTaskId[task.id]?.length || 0;
+                          const label =
+                            task.proofStatus === 'submitted'
+                              ? 'awaiting review'
+                              : task.proofStatus === 'accepted'
+                                ? 'accepted'
+                                : task.proofStatus === 'rejected'
+                                  ? 'changes requested'
+                                  : 'required';
+                          const color =
+                            task.proofStatus === 'submitted'
+                              ? 'text-amber-700'
+                              : task.proofStatus === 'accepted'
+                                ? 'text-emerald-700'
+                                : task.proofStatus === 'rejected'
+                                  ? 'text-red-700'
+                                  : 'text-[#0E4DA4]';
+                          return (
+                            <span className={`${color} font-semibold`}>
+                              {' · '}Proof: {label}
+                              {count > 0 ? ` (${count})` : ''}
+                            </span>
+                          );
+                        })()}
                         {(() => {
                           const ripple = rippleAlerts.find((r) => r.blockerTaskId === task.id);
                           if (!ripple) return null;
@@ -1164,15 +1184,40 @@ export function WorkHubPanel({
                           Why
                         </button>
                       )}
-                      {task.proofRequired && onOpenProofSheet && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenProofSheet(task)}
-                          className="min-h-[36px] px-2.5 rounded-lg border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4] text-xs font-semibold cursor-pointer"
-                        >
-                          {task.proofStatus === 'submitted' ? 'Review Proof' : 'Proof'}
-                        </button>
-                      )}
+                      {task.proofRequired && onOpenProofSheet && (() => {
+                        const requesterUid = task.requesterUid || task.createdByUid;
+                        const canReview =
+                          currentUid === requesterUid ||
+                          currentRole === 'owner' ||
+                          currentRole === 'admin';
+                        const isAssignee = currentUid === task.assigneeUid;
+                        const needsMyReview =
+                          task.proofStatus === 'submitted' && canReview && task.status !== 'done';
+                        const btnLabel = needsMyReview
+                          ? 'Review Proof'
+                          : task.proofStatus === 'submitted'
+                            ? 'View Proof'
+                            : task.proofStatus === 'accepted'
+                              ? 'View Proof'
+                              : task.proofStatus === 'rejected' && isAssignee
+                                ? 'Resubmit Proof'
+                                : isAssignee
+                                  ? 'Submit Proof'
+                                  : 'Proof';
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProofSheet(task)}
+                            className={`min-h-[36px] px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              needsMyReview
+                                ? 'bg-amber-600 hover:bg-amber-700 text-white border border-amber-600'
+                                : 'border border-[#0E4DA4]/25 bg-[#EBF2FC] text-[#0E4DA4]'
+                            }`}
+                          >
+                            {btnLabel}
+                          </button>
+                        );
+                      })()}
                       {(['todo', 'in_progress', 'done'] as const).map((st) => (
                         <button
                           key={st}

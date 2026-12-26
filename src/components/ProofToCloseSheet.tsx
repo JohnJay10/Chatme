@@ -9,6 +9,8 @@ interface ProofToCloseSheetProps {
   submissions: ProofSubmission[];
   currentUid: string;
   isAdmin: boolean;
+  isLoadingSubmissions?: boolean;
+  loadError?: string | null;
   onClose: () => void;
   onSubmitProof: (input: {
     taskId: string;
@@ -36,6 +38,8 @@ export function ProofToCloseSheet({
   submissions,
   currentUid,
   isAdmin,
+  isLoadingSubmissions = false,
+  loadError = null,
   onClose,
   onSubmitProof,
   onReviewProof,
@@ -192,6 +196,11 @@ export function ProofToCloseSheet({
                   placeholder={kind === 'link' ? 'https://...' : 'e.g., REC-4821 or pick a file above'}
                   className="w-full h-11 px-3 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#0E4DA4]"
                 />
+                {kind !== 'link' && (
+                  <p className="text-[11px] text-slate-500">
+                    Picking a file records its name and size reference. Use Link to share a cloud URL reviewers can open directly.
+                  </p>
+                )}
               </div>
 
               <label className="block space-y-1">
@@ -220,9 +229,18 @@ export function ProofToCloseSheet({
             <p className="text-xs font-bold text-slate-800">
               Submitted proof ({submissions.length})
             </p>
-            {submissions.length === 0 ? (
+            {loadError && (
+              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                {loadError}
+              </p>
+            )}
+            {isLoadingSubmissions && submissions.length === 0 ? (
+              <p className="text-xs text-slate-500">Loading submitted proof…</p>
+            ) : submissions.length === 0 ? (
               <p className="text-xs text-slate-500">
-                No proof attached yet. This task can only move to Done after the requester accepts submitted proof.
+                {canSubmit
+                  ? 'No proof attached yet. Submit evidence above so the requester can review and close this task.'
+                  : `No proof attached yet. Waiting for ${task.assigneeName} to submit proof before this task can be reviewed and closed.`}
               </p>
             ) : (
               submissions.map((sub) => {
@@ -276,7 +294,7 @@ export function ProofToCloseSheet({
                       </p>
                     )}
 
-                    {showReviewControls && (
+                    {showReviewControls ? (
                       <div className="pt-2 border-t border-slate-200 space-y-2">
                         <input
                           type="text"
@@ -305,6 +323,12 @@ export function ProofToCloseSheet({
                           </button>
                         </div>
                       </div>
+                    ) : (
+                      sub.reviewStatus === 'pending' && (
+                        <p className="text-[11px] text-amber-800 pt-1.5 border-t border-slate-200">
+                          Waiting for the task requester or a workspace admin to review this proof.
+                        </p>
+                      )
                     )}
                   </div>
                 );

@@ -471,6 +471,10 @@ function ChatMeWorkspace() {
   } | null>(null);
   const [rescheduleTarget, setRescheduleTarget] = useState<BusinessPromise | null>(null);
   const [proofSheetTaskId, setProofSheetTaskId] = useState<string | null>(null);
+  const [proofLoadState, setProofLoadState] = useState<{ loading: boolean; error: string | null }>({
+    loading: false,
+    error: null,
+  });
   const [decisionDraftModal, setDecisionDraftModal] = useState<{
     channelId: string;
     channelName: string;
@@ -1106,6 +1110,96 @@ function ChatMeWorkspace() {
       // ignore quota errors
     }
   }, [businessStorageKey, promises, proofSubmissionsByTaskId, decisionReceipts]);
+
+  // Live Firestore sync for proofSubmissions whenever the Proof-to-Close sheet is open
+  const proofSheetWorkspaceId = useMemo(() => {
+    if (!proofSheetTaskId) return '';
+    return enterprise.tasks.find((t) => t.id === proofSheetTaskId)?.workspaceId || '';
+  }, [proofSheetTaskId, enterprise.tasks]);
+
+  useEffect(() => {
+    if (
+      !proofSheetTaskId ||
+      isDemoMode ||
+      !fbUser ||
+      !fbUser.emailVerified ||
+      !proofSheetWorkspaceId ||
+      proofSheetWorkspaceId === 'personal'
+    ) {
+      setProofLoadState({ loading: false, error: null });
+      return;
+    }
+
+    const toIsoSafe = (val: unknown, fallback = new Date().toISOString()) =>
+      typeof (val as { toDate?: () => Date } | undefined)?.toDate === 'function'
+        ? (val as { toDate: () => Date }).toDate().toISOString()
+        : typeof val === 'string'
+          ? val
+          : fallback;
+
+    const taskId = proofSheetTaskId;
+    const subPath = `workspaces/${proofSheetWorkspaceId}/tasks/${taskId}/proofSubmissions`;
+    setProofLoadState({ loading: true, error: null });
+
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'workspaces', proofSheetWorkspaceId, 'tasks', taskId, 'proofSubmissions'), limit(50)),
+      (snap) => {
+        const remoteSubs: ProofSubmission[] = snap.docs.map((pDoc) => {
+          const pd = pDoc.data();
+          const kind =
+            pd.kind === 'photo' || pd.kind === 'file' || pd.kind === 'receipt' || pd.kind === 'link'
+              ? pd.kind
+              : 'file';
+          const reviewStatus =
+            pd.reviewStatus === 'pending' ||
+            pd.reviewStatus === 'accepted' ||
+            pd.reviewStatus === 'rejected'
+              ? pd.reviewStatus
+              : 'pending';
+          return {
+            id: pDoc.id,
+            taskId: String(pd.taskId || taskId),
+            submittedByUid: String(pd.submittedByUid || ''),
+            submittedByName: String(pd.submittedByName || 'Member'),
+            kind,
+            label: String(pd.label || 'Proof'),
+            urlOrRef: String(pd.urlOrRef || ''),
+            note: typeof pd.note === 'string' ? pd.note : undefined,
+            reviewStatus,
+            reviewedByUid: typeof pd.reviewedByUid === 'string' ? pd.reviewedByUid : undefined,
+            reviewedByName: typeof pd.reviewedByName === 'string' ? pd.reviewedByName : undefined,
+            reviewReason: typeof pd.reviewReason === 'string' ? pd.reviewReason : undefined,
+            createdAt: toIsoSafe(pd.createdAt),
+            reviewedAt: pd.reviewedAt ? toIsoSafe(pd.reviewedAt) : undefined,
+          };
+        });
+
+        setProofSubmissionsByTaskId((prev) => {
+          const byId = new Map<string, ProofSubmission>();
+          for (const localSub of prev[taskId] || []) {
+            byId.set(localSub.id, localSub);
+          }
+          for (const rSub of remoteSubs) {
+            byId.set(rSub.id, rSub);
+          }
+          const merged = Array.from(byId.values()).sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt),
+          );
+          return { ...prev, [taskId]: merged };
+        });
+        setProofLoadState({ loading: false, error: null });
+      },
+      (err) => {
+        console.error(`[ProofToClose] Failed listening to ${subPath}:`, err);
+        setProofLoadState({
+          loading: false,
+          error: 'Could not load proof submissions from the server. Check your connection or workspace permissions.',
+        });
+      },
+    );
+
+    return () => unsubscribe();
+  }, [proofSheetTaskId, proofSheetWorkspaceId, isDemoMode, fbUser]);
 
   // Hydrate & persist Phase 2 Business Workflows per user/mode locally (additive)
   const phase2StorageKey = userProfile
@@ -11138,6 +11232,8 @@ function ChatMeWorkspace() {
                 submissions={proofSubmissionsByTaskId[proofTask.id] || []}
                 currentUid={userProfile.uid}
                 isAdmin={isWsAdmin}
+                isLoadingSubmissions={proofLoadState.loading}
+                loadError={proofLoadState.error}
                 onClose={() => setProofSheetTaskId(null)}
                 onSubmitProof={(input) => {
                   const check = validateProofSubmissionInput(input);
@@ -11184,11 +11280,20 @@ function ChatMeWorkspace() {
                         reviewStatus: 'pending',
                         createdAt: serverTimestamp(),
                       },
-                    ).catch(() => undefined);
+                    ).catch((err) => {
+                      console.error('[ProofToClose] Failed saving proof submission:', err);
+                      setProofLoadState({
+                        loading: false,
+                        error: 'Proof saved locally, but syncing to the server failed. Check your connection or permissions.',
+                      });
+                    });
                     void updateDoc(doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id), {
                       proofStatus: 'submitted',
                       updatedAt: serverTimestamp(),
-                    }).catch(() => undefined);
+                    }).catch((err) => {
+                      console.error('[ProofToClose] Failed updating task proofStatus:', err);
+                      setComplianceBanner('Could not sync proof status to the team workspace. Please retry.');
+                    });
                   }
                   return { ok: true };
                 }}
@@ -11231,13 +11336,22 @@ function ChatMeWorkspace() {
                         ...(reason.trim() ? { reviewReason: reason.trim().slice(0, 500) } : {}),
                         reviewedAt: serverTimestamp(),
                       },
-                    ).catch(() => undefined);
+                    ).catch((err) => {
+                      console.error('[ProofToClose] Failed saving proof review:', err);
+                      setProofLoadState({
+                        loading: false,
+                        error: 'Review saved locally, but syncing to the server failed. Check your connection or permissions.',
+                      });
+                    });
                     void updateDoc(doc(db, 'workspaces', proofTask.workspaceId, 'tasks', proofTask.id), {
                       status: res.task.status,
                       proofStatus: res.task.proofStatus,
                       ...(res.task.acceptedProofId ? { acceptedProofId: res.task.acceptedProofId } : {}),
                       updatedAt: serverTimestamp(),
-                    }).catch(() => undefined);
+                    }).catch((err) => {
+                      console.error('[ProofToClose] Failed updating task after proof review:', err);
+                      setComplianceBanner('Could not sync task completion to the team workspace. Please retry.');
+                    });
                   }
                   return { ok: true };
                 }}
