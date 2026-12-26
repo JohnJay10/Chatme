@@ -9,6 +9,7 @@ import {
   buildMeetingJoinUrl,
   buildNdpaExportPayload,
   buildWorkspaceMemberRecord,
+  canDecideApproval,
   canDeleteMessageUnderCompliance,
   canMemberAssignRole,
   canMemberManageAdmins,
@@ -1103,6 +1104,25 @@ test('resolveJoinedParticipantUids shows only joined participants and lobby canc
   ]);
   assert.equal(folded.calls[0].status, 'ACTIVE');
 });
+
+test('canDecideApproval allows strictly the assigned approver while pending (no owner/admin override)', () => {
+  const pending = { approverUid: 'mgr_1', status: 'pending' as const };
+  assert.equal(canDecideApproval(pending, 'mgr_1').allowed, true);
+
+  const deniedOwner = canDecideApproval(pending, 'boss_1');
+  assert.equal(deniedOwner.allowed, false);
+  assert.match(deniedOwner.reason || '', /assigned approver/i);
+
+  assert.equal(canDecideApproval(pending, 'adm_1').allowed, false);
+  assert.equal(canDecideApproval(pending, 'mod_1').allowed, false);
+  assert.equal(canDecideApproval(pending, 'staff_2').allowed, false);
+
+  const finalized = { approverUid: 'mgr_1', status: 'approved' as const };
+  const deniedFinal = canDecideApproval(finalized, 'mgr_1');
+  assert.equal(deniedFinal.allowed, false);
+  assert.match(deniedFinal.reason || '', /already approved/i);
+});
+
 
 
 

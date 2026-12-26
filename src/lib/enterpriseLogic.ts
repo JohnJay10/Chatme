@@ -1946,3 +1946,24 @@ export function doesMeetingBelongToTeam(
   return false;
 }
 
+export function canDecideApproval(
+  approval: Pick<ApprovalRequest, 'approverUid' | 'status'>,
+  currentUid: string,
+): { allowed: boolean; reason?: string } {
+  if (approval.status !== 'pending') {
+    return {
+      allowed: false,
+      reason: `This approval request is already ${approval.status} and cannot be changed.`,
+    };
+  }
+  if (approval.approverUid !== currentUid) {
+    return {
+      allowed: false,
+      reason: 'Only the assigned approver can approve, reject, or comment on this request.',
+    };
+  }
+  return { allowed: true };
+}
+
+
+

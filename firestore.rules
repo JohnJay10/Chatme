@@ -2077,7 +2077,7 @@ service cloud.firestore {
           && incoming().requesterUid == existing().requesterUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (request.auth.uid == existing().approverUid || isWorkspaceAdmin(workspaceId))
+          && request.auth.uid == existing().approverUid
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'auditTrail', 'updatedAt']);
       }
 

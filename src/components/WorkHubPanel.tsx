@@ -25,6 +25,7 @@ import {
   buildGoogleCalendarUrl,
   buildMeetingIcsContent,
   buildMeetingJoinUrl,
+  canDecideApproval,
   formatMeetingCode,
   getMeetingJoinWindowStatus,
   searchSharedDocuments,
@@ -1244,10 +1245,15 @@ export function WorkHubPanel({
         {activeSubTab === 'approvals' && (
           <div className="max-w-3xl space-y-5">
             <form onSubmit={handleApprovalSubmit} className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
-              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <FileCheck2 className="w-4 h-4 text-[#0E4DA4]" />
-                Request Sign-Off with Audit Trail
-              </h3>
+              <div>
+                <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <FileCheck2 className="w-4 h-4 text-[#0E4DA4]" />
+                  Request Sign-Off with Audit Trail
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Only the assigned approver can approve or reject. Owners and admins cannot override.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <input
                   type="text"
@@ -1366,51 +1372,65 @@ export function WorkHubPanel({
                         </button>
                       </div>
 
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                        <input
-                          type="text"
-                          aria-label={`Comment on ${appr.subject}`}
-                          value={commentVal}
-                          onChange={(e) =>
-                            setApprCommentById((prev) => ({ ...prev, [appr.id]: e.target.value }))
-                          }
-                          placeholder="Add sign-off comment..."
-                          className="flex-1 h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
-                        />
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDecideApproval(appr.id, 'approved', commentVal);
-                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
-                            }}
-                            className="min-h-[36px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDecideApproval(appr.id, 'rejected', commentVal);
-                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
-                            }}
-                            className="min-h-[36px] px-3 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
-                          >
-                            Reject
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!commentVal.trim()}
-                            onClick={() => {
-                              onDecideApproval(appr.id, 'commented', commentVal);
-                              setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
-                            }}
-                            className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                          >
-                            Comment
-                          </button>
-                        </div>
-                      </div>
+                      {(() => {
+                        const decisionAccess = canDecideApproval(appr, currentUid);
+                        if (!decisionAccess.allowed) {
+                          return (
+                            <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+                              {appr.status === 'pending'
+                                ? `Waiting for ${appr.approverName} to approve or reject.`
+                                : `Final decision (${appr.status}) recorded. Approval is locked.`}
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                              type="text"
+                              aria-label={`Comment on ${appr.subject}`}
+                              value={commentVal}
+                              onChange={(e) =>
+                                setApprCommentById((prev) => ({ ...prev, [appr.id]: e.target.value }))
+                              }
+                              placeholder="Add sign-off comment..."
+                              className="flex-1 h-9 px-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDecideApproval(appr.id, 'approved', commentVal);
+                                  setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDecideApproval(appr.id, 'rejected', commentVal);
+                                  setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl bg-red-600 text-white text-xs font-semibold hover:bg-red-700 cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!commentVal.trim()}
+                                onClick={() => {
+                                  onDecideApproval(appr.id, 'commented', commentVal);
+                                  setApprCommentById((prev) => ({ ...prev, [appr.id]: '' }));
+                                }}
+                                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-[#F5F8FC] text-slate-700 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                              >
+                                Comment
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {showAudit && (
                         <div className="rounded-xl bg-[#F5F8FC] border border-slate-200 p-3 space-y-1.5">

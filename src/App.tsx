@@ -152,6 +152,7 @@ import {
   addDocumentVersion,
   addTeamToWorkspace,
   buildWorkspaceMemberRecord,
+  canDecideApproval,
   canDeleteMessageUnderCompliance,
   canMemberAssignRole,
   canMemberManageAdmins,
@@ -7366,6 +7367,17 @@ function ChatMeWorkspace() {
       const decision = btn.action === 'approve_item' ? 'approved' : 'rejected';
       const nowIso = new Date().toISOString();
       const target = enterprise.approvals.find((a) => a.id === btn.targetId);
+      if (!target) {
+        setComplianceBanner('Approval request not found.');
+        return;
+      }
+      const access = canDecideApproval(target, userProfile.uid);
+      if (!access.allowed) {
+        setComplianceBanner(
+          access.reason || 'Only the assigned approver can decide this request.',
+        );
+        return;
+      }
       const nextEntry = {
         id: makeClientId('aud'),
         actorUid: userProfile.uid,
@@ -7391,14 +7403,19 @@ function ChatMeWorkspace() {
         !isDemoMode &&
         fbUser &&
         fbUser.emailVerified &&
-        target?.workspaceId &&
+        target.workspaceId &&
         target.workspaceId !== 'personal'
       ) {
         void updateDoc(doc(db, 'workspaces', target.workspaceId, 'approvals', btn.targetId), {
           status: decision,
           auditTrail: [...target.auditTrail, nextEntry].slice(-50),
           updatedAt: serverTimestamp(),
-        }).catch(() => undefined);
+        }).catch((err) => {
+          console.error('[Approvals] Bot decision failed to sync:', err);
+          setComplianceBanner(
+            'Could not sync approval decision to the workspace. Only the assigned approver can approve.',
+          );
+        });
       }
       if (activeChannelId) {
         postChannelMessage(
@@ -9310,6 +9327,17 @@ function ChatMeWorkspace() {
           onDecideApproval={(approvalId, decision, comment) => {
             const nowIso = new Date().toISOString();
             const target = enterprise.approvals.find((a) => a.id === approvalId);
+            if (!target) {
+              setComplianceBanner('Approval request not found.');
+              return;
+            }
+            const access = canDecideApproval(target, userProfile.uid);
+            if (!access.allowed) {
+              setComplianceBanner(
+                access.reason || 'Only the assigned approver can decide this request.',
+              );
+              return;
+            }
             const nextEntry = {
               id: makeClientId('aud'),
               actorUid: userProfile.uid,
@@ -9335,18 +9363,21 @@ function ChatMeWorkspace() {
               !isDemoMode &&
               fbUser &&
               fbUser.emailVerified &&
-              target?.workspaceId &&
+              target.workspaceId &&
               target.workspaceId !== 'personal'
             ) {
               void updateDoc(doc(db, 'workspaces', target.workspaceId, 'approvals', approvalId), {
                 status: decision === 'commented' ? target.status : decision,
                 auditTrail: [...target.auditTrail, nextEntry].slice(-50),
                 updatedAt: serverTimestamp(),
-              }).catch(() => undefined);
+              }).catch((err) => {
+                console.error('[Approvals] Decision failed to sync:', err);
+                setComplianceBanner(
+                  'Could not sync approval decision to the workspace. Only the assigned approver can approve.',
+                );
+              });
             }
-            if (target) {
-              appendAuditLog(`approval.${decision}`, target.subject, comment || 'Recorded in audit trail');
-            }
+            appendAuditLog(`approval.${decision}`, target.subject, comment || 'Recorded in audit trail');
           }}
           onAddDocument={(input) => {
             const nowIso = new Date().toISOString();
